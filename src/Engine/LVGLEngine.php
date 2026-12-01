@@ -1,0 +1,218 @@
+<?php
+
+namespace Jovian\Rendering\LVGL\Engine;
+
+use WeakMap;
+use Surface\Engines\PixelMemory;
+use Surface\Engines\FrameRequest;
+use Surface\Engines\FrameResponse;
+use Surface\NutsAndBolts\FormatSpec;
+use Surface\Contracts\Graphics\Picture;
+use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\NutsAndBolts\BitDepth;
+use Surface\Contracts\Engines\FrameOutcome;
+use Surface\Contracts\NutsAndBolts\Endianness;
+use Surface\Contracts\NutsAndBolts\PixelFormat;
+use Surface\Engines\RenderingEngineAdapter;
+use Surface\Contracts\Engines\DrawingSurface;
+use Surface\Contracts\Engines\EngineException;
+
+/**
+ * LVGL as an engine. A list's paths are drawn by lv_draw_vector() into a 32-bit buffer of the frame's own, declared
+ * ARGB8888, the one layer LVGL's vector drawing is correct on; the same memory is then declared premultiplied by a
+ * second header and composited into the frame's memory, in its own format, by LVGL's image blend.
+ */
+class LVGLEngine extends RenderingEngineAdapter
+{
+    /** @var WeakMap<Picture, LVGLPicture> each picture compiled, for as long as the picture lives */
+    public readonly WeakMap $kept;
+
+    public function __construct()
+    {
+        $this->validateInstallation();
+        if(! lv_is_initialized())
+        {
+            lv_init();
+        }
+        $this->kept = new WeakMap();
+    }
+
+    public function name(): string
+    {
+        return 'lvgl';
+    }
+
+    /**
+     * LVGL's vector descriptor has no clip path (lv_draw_vector.h), and holds LV_GRADIENT_MAX_STOPS stops of a
+     * gradient (lv_draw_vector_private.h:46). A dash offset and a miter limit that is not a whole number are values it
+     * cannot set; the stroke that has one is left out and reported under its capability.
+     */
+    public function supports(Capability $capability): bool
+    {
+        return match ($capability) {
+            Capability::QUADRATIC_SEGMENTS, Capability::GROUP_OPACITY, Capability::GRADIENT_SPREAD,
+            Capability::STROKE_DASHES, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS => true,
+            Capability::CLIP_TO_PATH, Capability::GRADIENT_UNLIMITED_STOPS => false,
+        };
+    }
+
+    public function gives(): array
+    {
+        return [PixelMemory::class];
+    }
+
+    public function takes(): array
+    {
+        return [PixelMemory::class];
+    }
+
+    /** The formats of formats() whose entry says LVGL draws them into lent memory. */
+    public function draws(): array
+    {
+        return array_values(array_map(
+            static fn (array $entry): FormatSpec => $entry[0],
+            array_filter(self::formats(), static fn (array $entry): bool => $entry[2]),
+        ));
+    }
+
+    /** Every format of formats(): LVGL makes each in a buffer of its own. */
+    public function makes(): array
+    {
+        return array_map(static fn (array $entry): FormatSpec => $entry[0], self::formats());
+    }
+
+    /**
+     * Each format the engine states: the format, LVGL's color format for it, and whether LVGL draws it into lent
+     * memory. RGB565 first, LVGL's 16-bit format; the rest by what LVGL's composite into each costs. 1-bit rows are
+     * drawn only into a buffer of LVGL's own, which holds the palette LVGL keeps 8 bytes before an I1 buffer's pixels.
+     *
+     * @return list<array{FormatSpec, int, bool}>
+     */
+    public static function formats(): array
+    {
+        return [
+            [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::LSB), LV_COLOR_FORMAT_RGB565, true],
+            [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::MSB), LV_COLOR_FORMAT_RGB565_SWAPPED, true],
+            [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B8), LV_COLOR_FORMAT_L8, true],
+            [FormatSpec::bgra8Straight(), LV_COLOR_FORMAT_ARGB8888, true],
+            [FormatSpec::bgra8Premultiplied(), LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED, true],
+            [new FormatSpec(PixelFormat::MONO_HORIZONTAL, BitDepth::B1), LV_COLOR_FORMAT_I1, false],
+        ];
+    }
+
+    /** LVGL's color format for $format among $from, compared with equals(); null when it is not there. */
+    public static function colorFormat(FormatSpec $format, array $from): ?int
+    {
+        foreach(self::formats() as [$spec, $cf, ])
+        {
+            if($spec->equals($format))
+            {
+                foreach($from as $stated)
+                {
+                    if($stated->equals($format))
+                    {
+                        return $cf;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * A frame in memory of its own at the surface's size, in the first format the surface wants that makes() names, or
+     * the first makes() answers when it wants none of them; or in the PixelMemory the surface lends.
+     */
+    public function frame(DrawingSurface $surface): LVGLFrame
+    {
+        [$width, $height] = $surface->size();
+        $lends = $surface->lends();
+        if($lends === [])
+        {
+            $made = $this->makes()[0];
+            foreach($surface->formats() as $wanted)
+            {
+                if(! is_null(self::colorFormat($wanted, $this->makes())))
+                {
+                    $made = $wanted;
+                    break;
+                }
+            }
+
+            return LVGLFrame::own($this, $width, $height, $surface->scale(), $made);
+        }
+        if(in_array(PixelMemory::class, $lends, true))
+        {
+            return LVGLFrame::lent($this, $this->lent($surface->lend(PixelMemory::class), $width, $height), $surface->scale());
+        }
+
+        throw new EngineException('LVGL draws onto '.implode(', ', $this->takes()).'; the surface lends '.implode(', ', $lends).'.');
+    }
+
+    public function execute(FrameRequest $request): FrameResponse
+    {
+        $frame = $request->frame;
+        if(! $frame instanceof LVGLFrame)
+        {
+            throw new EngineException('The lvgl engine draws only into its own frames; it was handed a '.$frame::class.'.');
+        }
+
+        [$changed, $missed] = $frame->draw($request->lists, $request->holds);
+        foreach($missed as $capability)
+        {
+            $this->missed($capability);
+        }
+
+        return new FrameResponse($frame, FrameOutcome::DRAWN, $changed, $missed);
+    }
+
+    /** @throws EngineException When LVGL made nothing. */
+    public static function made(?object $made, string $call): object
+    {
+        return $made ?? throw new EngineException("LVGL made nothing in {$call}().");
+    }
+
+    protected function validateInstallation(): void
+    {
+        if(! function_exists('lv_vector_path_append_segments') || ! function_exists('lv_obj_set_style_bg_color') || ! property_exists('lv_matrix_t', 'm')
+            || ! property_exists('lv_draw_buf_t', 'data_size') || ! defined('LV_GRADIENT_MAX_STOPS') || ! defined('LV_INV_BUF_SIZE'))
+        {
+            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS and LV_INV_BUF_SIZE: install it using 'pie install php-io-extensions/lvgl'");
+        }
+    }
+
+    /**
+     * The lent memory, refused unless LVGL can draw into it as it is: the surface's size, a format draws() names, rows
+     * no shorter than LVGL's for the width (it pads none), at an address that is not 0 and is a multiple of 4, where
+     * lv_draw_buf_align puts a buffer (lv_display.c:551-555, lv_draw_buf.c:691-699).
+     */
+    private function lent(object $memory, int $width, int $height): PixelMemory
+    {
+        if(! $memory instanceof PixelMemory)
+        {
+            throw new EngineException('The surface lent a '.$memory::class.' as '.PixelMemory::class.'.');
+        }
+        if($memory->width !== $width || $memory->height !== $height)
+        {
+            throw new EngineException("The surface is {$width}x{$height} and lends memory of {$memory->width}x{$memory->height}.");
+        }
+        $cf = self::colorFormat($memory->format, $this->draws());
+        if(is_null($cf))
+        {
+            $formats = implode(' or ', array_map(static fn (FormatSpec $format): string => $format->describe(), $this->draws()));
+            throw new EngineException("LVGL draws into memory in {$formats}; the surface lends memory in {$memory->format->describe()}.");
+        }
+        $row = lv_draw_buf_width_to_stride($width, $cf);
+        if($memory->stride < $row)
+        {
+            throw new EngineException("LVGL draws rows of {$row} bytes for a width of {$width}; the surface lends a stride of {$memory->stride}.");
+        }
+        if($memory->address === 0 || $memory->address % 4 !== 0)
+        {
+            throw new EngineException("LVGL draws into memory at a non-zero address that is a multiple of 4; the surface lends address {$memory->address}.");
+        }
+
+        return $memory;
+    }
+}

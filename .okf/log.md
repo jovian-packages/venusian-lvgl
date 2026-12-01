@@ -1,0 +1,12 @@
+# Log
+
+## 2026-12-01
+
+* A `LAST_DRAW` with the same list objects, in order, at the revisions the last display draw saw, answers no region and the remembered `missed` with no walk: 10,000 fills 36.947 ms without, 0.008 ms with; no test can tell the two apart, so the timing is the evidence. [engine](architecture/engine.md) [driver](design/driver.md)
+* Stage 3: measured through `execute()` at 1024 × 768, 500 and 10,000 fills, `NOTHING`, `LAST_DRAW` unchanged and with one moved, `BACKDROP`, all moved; a 50% group's `LAST_DRAW` costs 0.53 ms against 1.45 ms whole, so a kept group buffer is not built. [engine](architecture/engine.md)
+* A `LAST_DRAW` whose changes cover more areas than a display holds (`LV_INV_BUF_SIZE`, 32) is drawn whole, and the comparison stops collecting past it; the merge runs on 32 at most. 10,000 pictures all moved: 102.5 ms `LAST_DRAW`, 103.2 ms `NOTHING`. [driver](design/driver.md)
+* Stage 2: `LAST_DRAW` redraws only the areas a change covers. The walk gives each picture drawn a place in paint order, held weakly with its transform, group opacities and box; a frame compares that with the last draw through the display, redraws the source in each merged area through a header at the source's stride, and refreshes those areas; `changed` is what LVGL flushed. A change of order adds the moved pictures' boxes only. Tests for each kind of change, order, the 1-bit widening and an area on the last row; 127 tests. [driver](design/driver.md)
+* A frame of its own is made in the format the surface wants (`DrawingSurface::formats()`, topside d688641), 1-bit included. [driver](design/driver.md)
+* Stage 1: the engine, its frames on its own and lent memory, the one route (vectors into the frame's 32-bit source, composited by LVGL's image blend in the frame's format, through the display or, for a backdrop, a canvas layer), NOTHING and BACKDROP in every format, the record, the capabilities both ways, group opacity, transforms through LVGL's matrix. 96 tests on NTS and ZTS. [driver](design/driver.md) [testing](runbooks/testing.md)
+* A frame is held weakly by the callables LVGL keeps, and releases itself when dropped; its own memory goes to the display by address, since ext-lvgl lets go of a draw buffer handed with `lv_display_set_draw_buffers` when the display goes. [driver](design/driver.md)
+* The plan became the design page, with the rulings written in: 16 gradient stops and `GRADIENT_UNLIMITED_STOPS`, the dash offset and the miter limit left out and reported, the matrix mapping and its evidence. [driver](design/driver.md)
