@@ -51,9 +51,11 @@ Each spelled with `FormatSpec`'s constructor at topside efbe78a. Every one was b
 | `ARGB8888` | `FormatSpec::bgra8Straight()` | 32-bit rows, BGRA, straight alpha |
 | `ARGB8888_PREMULTIPLIED` | `FormatSpec::bgra8Premultiplied()` | 32-bit rows, BGRA, premultiplied alpha |
 | `I1` | `new FormatSpec(MONO_HORIZONTAL, B1)` | 1-bit rows, high bit first |
+| `I1`, then pages | `new FormatSpec(MONO_VERTICAL_PAGE, B1)` | vertical pages, low bit first |
+| `I1`, then pages | `new FormatSpec(MONO_VERTICAL_PAGE, B1, bit_order: BitOrder::MSB_FIRST)` | vertical pages, high bit first |
 
 * `draws()` and `makes()`: RGB565, RGB565_SWAPPED, L8, bgra8Straight, bgra8Premultiplied, in that order.
-* `makes()` also: I1, last.
+* `makes()` also: I1, then vertical pages low bit first and high bit first, last.
 * XRGB8888, I2, I4: nowhere.
 
 **Order.** RGB565 first because it is LVGL's 16-bit format: `LV_COLOR_DEPTH 16` is `LV_COLOR_FORMAT_RGB565` (`lv_conf_internal.h` 171-172). The others follow by what each costs LVGL, measured as the composite of a 320 × 480 frame: RGB565 170 µs, RGB565_SWAPPED 205, L8 252, ARGB8888 274, ARGB8888_PREMULTIPLIED 332.
@@ -61,6 +63,12 @@ Each spelled with `FormatSpec`'s constructor at topside efbe78a. Every one was b
 **I1, in `makes()` only.** LVGL's I1 display and draw buffers carry an 8-byte palette before the pixels; lent memory has none, and a draw buffer over lent I1 memory wants the same 8 bytes. A frame of 1-bit memory is LVGL's own I1 draw buffer, header included, made on a surface that lends nothing and wants 1-bit rows: on such a surface `frame()` makes the first format `DrawingSurface::formats()` wants that `makes()` names, or the first of `makes()` when it wants none of them, and never refuses for a format (topside d688641). Its `PixelMemory` states the address of the first pixel, 8 bytes in, with the buffer as owner, and the stride LVGL uses: `ceil(w / 8)` bytes, no padding (measured: 1, 1, 1, 2, 2, 3, 32 bytes for widths 1, 7, 8, 9, 10, 17, 250). Bits are high first (`lv_draw_sw_blend_to_i1.c` 261), set by luminance.
 
 **Strides.** LVGL pads no rows: RGB565 is `2w`, L8 is `w`, 32-bit is `4w`. Lent memory is refused in `frame()` unless its stride is at least that, with the sizes named, as thor refuses.
+
+**Vertical pages, in `makes()` only.** Added for the SSD1306 panel (128 × 64): a byte is a column of 8 rows, low bit the top row for low bit first; `width` bytes a page, a page a band of 8 rows; byte offset `(y >> 3) * width + x`. LVGL has no color format for it. `lv_draw_i1_convert_to_vtiled()` (`lv_draw_utils.c` 234-262) writes bit `x * height + y`: over a whole frame that is column after column, not pages, but over one band of height 8 it is bit `x * 8 + y`, byte `x`, bit `y`, one page. So the frame draws into its own I1 frame as for 1-bit rows and makes each page with one call over its band: `buf` the first pixel plus `page * 8 * stride`, `buf_size` `stride * 8`, height 8, `out_buf` the page buffer plus `page * width`, `out_buf_size` `width`. Each call is handed its own page only, because LVGL clears its `out_buf` first (`lv_draw_utils.c` 245). LVGL takes a width and a height that are multiples of 8 (`lv_draw_utils.c` 240). A width that is not is refused by `frame()`, naming that rule. For a height that is not, the I1 rows are grown to the next multiple of 8 and zeroed, the display is given the frame's height, and the rows past it stay zero, so the last page's high bits are zero. Each format entry is an `LVGLFormat`: the spec, LVGL's color format, whether LVGL draws it into lent memory, and for pages their bit order.
+
+The page buffer is `ceil(height / 8) * width` bytes from LVGL's own allocator, `lv_malloc_zeroed()` (ext-lvgl f68344e), owned by an `LVGLPages` that calls `lv_free()` when the last reference goes. LVGL is built on the C library's allocator (`LV_STDLIB_CLIB`), where `lv_free()` is `free()`, so the pages may outlive `lv_deinit()`. The frame's `PixelMemory` is the page buffer: its first byte, stride `width`, the wanted format; the I1 frame stays inside the frame. After each draw only the pages the flushed areas touch are made, all of them on a whole draw; the loop in PHP is over pages. `$changed` keeps x and width as LVGL flushed them (whole bytes, as for I1) and grows y and height to whole pages, inside the frame. The same-lists shortcut answers `[]` and makes no page.
+
+Probe, ext-lvgl 1905e83, zhp, pcov off: a 128 × 64 I1 frame of 21 known pixels, made page by page, equals the page bytes worked out by hand, low bit first and high bit first. Converting only pages 3 and 4 after a change in them equals converting all 8. At 128 × 60 on 64 rows filled white, the display flushes `0,0-127,59` only and page 7 reads `f0` (rows 60-63 untouched). A 4-row band is refused by LVGL, which writes nothing. All 8 pages 8.7-9.4 µs, one page 1.14-1.18 µs.
 
 **Alignment.** `lv_display_set_buffers_with_stride` refuses a buffer that is not where `lv_draw_buf_align` puts it (`lv_display.c` 551-555), and does nothing else. `lv_draw_buf_align` rounds an address up to `LV_DRAW_BUF_ALIGN` and ignores the color format (`lv_draw_buf.c` 691-699). ext-lvgl leaves it at LVGL's default, 4 (`lv_conf_internal.h` 406-412). So LVGL asks for an address that is a multiple of 4 in every format, RGB565, RGB565_SWAPPED, L8, both 32-bit formats and I1 alike. `frame()` refuses lent memory at an address of 0 or one that is not a multiple of 4, naming the address and the rule, before LVGL is handed it. The header the canvas route puts over lent memory (`lv_draw_buf_init`) is at the same address, so the same check covers it. A region view inside the source is at `lv_draw_buf_goto_xy` of a 32-bit buffer, a multiple of 4 by construction.
 
@@ -172,7 +180,8 @@ ext-lvgl frees nothing when the last PHP reference goes; LVGL frees it, by a del
 1. The display, with `lv_display_delete`. It deletes its screens and the `lv_obj` holding the draw callback, and ext-lvgl releases the flush and event callables and clears their handles.
 2. The source, with `lv_draw_buf_destroy`; the headers over it are the frame's PHP objects and go with it.
 3. Each group buffer, with `lv_draw_buf_destroy`, as its node is dropped.
-4. The frame's own memory, by its owner, not by `release()`. A `PixelMemory` already given holds that memory, as thor's given memory holds its canvas. The owner is a small object of the driver's that holds the `lv_draw_buf_t` and calls `lv_draw_buf_destroy` when the last reference to it goes, so the memory lives exactly as long as someone holds a `PixelMemory` for it.
+4. A frame in pages' page buffer, by its `LVGLPages`, after the display, as the frame's own memory goes: `release()` drops the frame's reference, and `lv_free()` runs when the last `PixelMemory` given for it goes too.
+5. The frame's own memory, by its owner, not by `release()`. A `PixelMemory` already given holds that memory, as thor's given memory holds its canvas. The owner is a small object of the driver's that holds the `lv_draw_buf_t` and calls `lv_draw_buf_destroy` when the last reference to it goes, so the memory lives exactly as long as someone holds a `PixelMemory` for it.
 
 A second `release()` does nothing. A draw, `give()` or `frame()` work on a released frame throws `EngineException('This frame was released.')`, as `ThorVGFrame::kept()` does.
 
@@ -195,6 +204,8 @@ One pixel a call, read the way venusian-thor's suite reads, with the truth told 
 | ARGB8888 | `40 40 bf ff` | `40 40 bf ff` | `00 00 00 00` |
 | ARGB8888_PREMULTIPLIED | `00 00 7f 7f` | `00 00 fe 7f`, straight after the blend | `00 00 00 00` |
 | I1 | bit set, palette 0 black, 1 white | `ff ff ff ff` | `00 00 00 ff` |
+
+Vertical pages have no LVGL format, so no pixel of a page buffer is read through LVGL: handing it to LVGL under any format would state a format that is not its content. Until topside's muxer manager is built (places.md, build step 5), the page tests assert the format stated, the address, the stride, the changed areas grown to pages, the shortcut, the width refusal and release; the page bytes are the probe above.
 
 When topside's muxer is built, its `pixel()` is the reader the places design gives every suite. This helper is replaced by it then, and nothing else changes.
 

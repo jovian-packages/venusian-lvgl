@@ -9,7 +9,7 @@ generated: { by: claude-opus/5.5, at: 2026-12-01T23:30:00Z }
 sources:
   - id: engine
     resource: src/Engine/
-    title: LVGLEngine, LVGLFrame, LVGLWalker, LVGLNode, LVGLCompiler, LVGLPicture, LVGLItem, LVGLPaint, LVGLBuffer
+    title: LVGLEngine, LVGLFrame, LVGLWalker, LVGLNode, LVGLCompiler, LVGLPicture, LVGLItem, LVGLPaint, LVGLBuffer, LVGLFormat, LVGLPages
   - id: design
     resource: ../design/driver.md
     title: The lvgl driver, the design with its evidence
@@ -27,6 +27,8 @@ sources:
 | `LVGLPicture` | the items and what the picture missed; frees its paths with it |
 | `LVGLItem`, `LVGLPaint` | a fill or a stroke with its settings, and what it is painted with; each sets itself on LVGL's vector descriptor |
 | `LVGLBuffer` | an owner that destroys an LVGL draw buffer when its last reference goes; a frame's own memory is held through one |
+| `LVGLFormat` | one format the engine states: the spec, LVGL's color format, whether it is drawn into lent memory, and for vertical pages their bit order |
+| `LVGLPages` | a frame's vertical pages in memory from LVGL's allocator, freed when its last reference goes; makes each page from its 8-row band of the I1 frame with `lv_draw_i1_convert_to_vtiled()` |
 
 # What a frame holds
 

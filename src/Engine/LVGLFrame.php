@@ -18,7 +18,9 @@ use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Contracts\Engines\FrameHolds;
 use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\NutsAndBolts\BitDepth;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\NutsAndBolts\PixelFormat;
 
 /**
  * One frame's memory, the LVGL display on it, and the 32-bit source its lists are drawn into.
@@ -32,6 +34,10 @@ use Surface\Contracts\Engines\EngineException;
  * - through a canvas layer over the frame's memory, for a request whose frame holds a backdrop: inside an area it
  *   redraws, the display clears a format with alpha (lv_refr.c:1066-1069) and paints its opaque bottom layer under
  *   one without (lv_display.c:165-170), and the canvas does neither.
+ *
+ * A frame in vertical pages draws into an I1 frame of its own as above, its rows grown to the next multiple of 8 and
+ * zeroed, and gives a page buffer beside it: ceil(height / 8) pages of width bytes, made from the I1 frame by pages
+ * after each draw, only the pages the flushed areas touch. The rows past the height are zero, and so are their bits.
  *
  * The width and height are pixels, and the scale is how many pixels one drawing unit covers: it is the transform of the
  * root of each request's walk. A frame lives within one PHP request: ext-lvgl ends LVGL (lv_deinit()) at request
@@ -78,14 +84,26 @@ class LVGLFrame implements Frame
 
     protected readonly int $height;
 
-    /** @param LVGLBuffer|null $own the frame's own memory, when it has no lent memory */
+    /** The page buffer a frame in vertical pages gives, held by its LVGLPages; null for every other format. */
+    protected ?PixelMemory $pageMemory;
+
+    /** The owner of $pageMemory, which makes its pages. */
+    protected ?LVGLPages $pages;
+
+    /**
+     * @param LVGLBuffer|null $own the frame's own memory, when it has no lent memory
+     * @param PixelMemory|null $pages the page buffer given in place of $memory, owned by an LVGLPages
+     */
     protected function __construct(
         protected readonly LVGLEngine $engine,
         PixelMemory $memory,
         protected readonly float $scale,
         protected readonly ?LVGLBuffer $own,
+        ?PixelMemory $pages = null,
     ) {
         $this->memory = $memory;
+        $this->pageMemory = $pages;
+        $this->pages = is_null($pages) ? null : ($pages->owner instanceof LVGLPages ? $pages->owner : throw new EngineException('A page buffer is owned by an '.LVGLPages::class.'.'));
         $this->width = $memory->width;
         $this->height = $memory->height;
         $this->colorFormat = LVGLEngine::colorFormat($memory->format, $engine->makes())
@@ -109,17 +127,36 @@ class LVGLFrame implements Frame
         {
             throw new EngineException("LVGL cannot make a {$width}x{$height} frame: each side is at least 1.");
         }
-        $cf = LVGLEngine::colorFormat($format, $engine->makes()) ?? throw new EngineException("LVGL does not make {$format->describe()}.");
-        $own = new LVGLBuffer(LVGLEngine::made(lv_draw_buf_create($width, $height, $cf, 0), 'lv_draw_buf_create'));
+        $entry = LVGLEngine::format($format, $engine->makes()) ?? throw new EngineException("LVGL does not make {$format->describe()}.");
+        $cf = $entry->colorFormat;
+        $rows = $height;
+        $drawn = $format;
+        if($entry->paged())
+        {
+            if($width % 8 !== 0)
+            {
+                throw new EngineException("LVGL cannot make {$format->describe()} {$width} wide: lv_draw_i1_convert_to_vtiled() takes a width that is a multiple of 8 (lv_draw_utils.c:240).");
+            }
+            // every page is converted from a band of 8 rows (lv_draw_utils.c:240): the last one too
+            $rows = intdiv($height + 7, 8) * 8;
+            $drawn = new FormatSpec(PixelFormat::MONO_HORIZONTAL, BitDepth::B1);
+        }
+        $own = new LVGLBuffer(LVGLEngine::made(lv_draw_buf_create($width, $rows, $cf, 0), 'lv_draw_buf_create'));
         lv_draw_buf_clear($own->buffer, null);
         if($cf === LV_COLOR_FORMAT_I1)
         {
             lv_draw_buf_set_palette($own->buffer, 0, self::color32(0, 0, 0));
             lv_draw_buf_set_palette($own->buffer, 1, self::color32(255, 255, 255));
         }
-        $memory = new PixelMemory(lv_draw_buf_goto_xy($own->buffer, 0, 0), $width, $height, lv_draw_buf_width_to_stride($width, $cf), $format, $own);
+        $memory = new PixelMemory(lv_draw_buf_goto_xy($own->buffer, 0, 0), $width, $height, lv_draw_buf_width_to_stride($width, $cf), $drawn, $own);
+        $pages = null;
+        if($entry->paged())
+        {
+            $owner = new LVGLPages($width, $height, $entry->pagesLowBitFirst);
+            $pages = new PixelMemory($owner->address, $width, $height, $width, $format, $owner);
+        }
 
-        return new static($engine, $memory, $scale, $own);
+        return new static($engine, $memory, $scale, $own, $pages);
     }
 
     /** A frame in the memory a surface lent; the PixelMemory is kept with it, and so is its owner. */
@@ -148,7 +185,7 @@ class LVGLFrame implements Frame
         $memory = $this->kept();
         $form === PixelMemory::class || throw EngineException::formNotGiven($form, $this->gives());
 
-        return $memory;
+        return $this->pageMemory ?? $memory;
     }
 
     /**
@@ -158,6 +195,50 @@ class LVGLFrame implements Frame
      * @return array{list<array{int, int, int, int}>, list<Capability>} the regions changed and what the lists used that LVGL lacks
      */
     public function draw(array $lists, FrameHolds $holds): array
+    {
+        [$changed, $missed] = $this->drawn($lists, $holds);
+        if(! is_null($this->pages) && $changed !== [])
+        {
+            $changed = $this->paged($changed);
+        }
+
+        return [$changed, $missed];
+    }
+
+    /**
+     * Makes the pages $changed touches from the I1 frame, and answers $changed with each region's top and bottom grown
+     * to whole pages, inside the frame. The loop is over pages: LVGL converts each.
+     *
+     * @param list<array{int, int, int, int}> $changed
+     * @return list<array{int, int, int, int}>
+     */
+    protected function paged(array $changed): array
+    {
+        $memory = $this->kept();
+        $pages = [];
+        foreach($changed as $index => [$x, $y, $w, $h])
+        {
+            $first = $y >> 3;
+            $last = ($y + $h - 1) >> 3;
+            for($page = $first; $page <= $last; $page++)
+            {
+                $pages[$page] = $page;
+            }
+            $top = $first * 8;
+            $changed[$index] = [$x, $top, $w, min(($last + 1) * 8, $this->height) - $top];
+        }
+        $this->pages?->make($pages, $memory->address, $memory->stride);
+
+        return $changed;
+    }
+
+    /**
+     * Draws $lists into the frame's memory as draw() says.
+     *
+     * @param list<DrawList> $lists
+     * @return array{list<array{int, int, int, int}>, list<Capability>}
+     */
+    protected function drawn(array $lists, FrameHolds $holds): array
     {
         $this->kept();
         $whole = [[0, 0, $this->width, $this->height]];
@@ -427,6 +508,9 @@ class LVGLFrame implements Frame
         $this->display = null;
         $this->source?->destroy();
         $this->source = null;
+        // the page buffer goes after the display, when the last PixelMemory given for it goes too, as the frame's own memory does
+        $this->pageMemory = null;
+        $this->pages = null;
     }
 
     protected function kept(): PixelMemory

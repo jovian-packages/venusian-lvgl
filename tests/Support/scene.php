@@ -110,6 +110,9 @@ function pixelAt(PixelMemory $memory, int $x, int $y): array
     if ($x < 0 || $y < 0 || $x >= $memory->width || $y >= $memory->height) {
         throw new OutOfRangeException("The point {$x}, {$y} is outside a frame of {$memory->width} by {$memory->height}.");
     }
+    if (LVGLEngine::format($memory->format, engine()->makes())?->paged()) {
+        throw new RuntimeException('LVGL has no format for vertical pages: '.$memory->format->describe().' is read through topside\'s muxer.');
+    }
     if ($memory->owner instanceof LVGLBuffer) {
         $image = $memory->owner->buffer;
     } else {

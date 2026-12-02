@@ -10,6 +10,7 @@ use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\NutsAndBolts\BitDepth;
+use Surface\Contracts\NutsAndBolts\BitOrder;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Contracts\NutsAndBolts\Endianness;
 use Surface\Contracts\NutsAndBolts\PixelFormat;
@@ -70,54 +71,64 @@ class LVGLEngine extends RenderingEngineAdapter
     public function draws(): array
     {
         return array_values(array_map(
-            static fn (array $entry): FormatSpec => $entry[0],
-            array_filter(self::formats(), static fn (array $entry): bool => $entry[2]),
+            static fn (LVGLFormat $entry): FormatSpec => $entry->spec,
+            array_filter(self::formats(), static fn (LVGLFormat $entry): bool => $entry->drawsLent),
         ));
     }
 
     /** Every format of formats(): LVGL makes each in a buffer of its own. */
     public function makes(): array
     {
-        return array_map(static fn (array $entry): FormatSpec => $entry[0], self::formats());
+        return array_map(static fn (LVGLFormat $entry): FormatSpec => $entry->spec, self::formats());
     }
 
     /**
-     * Each format the engine states: the format, LVGL's color format for it, and whether LVGL draws it into lent
-     * memory. RGB565 first, LVGL's 16-bit format; the rest by what LVGL's composite into each costs. 1-bit rows are
-     * drawn only into a buffer of LVGL's own, which holds the palette LVGL keeps 8 bytes before an I1 buffer's pixels.
+     * Each format the engine states. RGB565 first, LVGL's 16-bit format; the rest by what LVGL's composite into each
+     * costs. 1-bit rows are drawn only into a buffer of LVGL's own, which holds the palette LVGL keeps 8 bytes before an
+     * I1 buffer's pixels. Vertical pages, in both bit orders, are made from that I1 frame by pages, one
+     * lv_draw_i1_convert_to_vtiled() call for each 8-row band (lv_draw_utils.c:234-262 writes bit x * 8 + y of a band of
+     * height 8: byte x, bit y, one page).
      *
-     * @return list<array{FormatSpec, int, bool}>
+     * @return list<LVGLFormat>
      */
     public static function formats(): array
     {
         return [
-            [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::LSB), LV_COLOR_FORMAT_RGB565, true],
-            [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::MSB), LV_COLOR_FORMAT_RGB565_SWAPPED, true],
-            [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B8), LV_COLOR_FORMAT_L8, true],
-            [FormatSpec::bgra8Straight(), LV_COLOR_FORMAT_ARGB8888, true],
-            [FormatSpec::bgra8Premultiplied(), LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED, true],
-            [new FormatSpec(PixelFormat::MONO_HORIZONTAL, BitDepth::B1), LV_COLOR_FORMAT_I1, false],
+            new LVGLFormat(new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::LSB), LV_COLOR_FORMAT_RGB565, true),
+            new LVGLFormat(new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::MSB), LV_COLOR_FORMAT_RGB565_SWAPPED, true),
+            new LVGLFormat(new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B8), LV_COLOR_FORMAT_L8, true),
+            new LVGLFormat(FormatSpec::bgra8Straight(), LV_COLOR_FORMAT_ARGB8888, true),
+            new LVGLFormat(FormatSpec::bgra8Premultiplied(), LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED, true),
+            new LVGLFormat(new FormatSpec(PixelFormat::MONO_HORIZONTAL, BitDepth::B1), LV_COLOR_FORMAT_I1, false),
+            new LVGLFormat(new FormatSpec(PixelFormat::MONO_VERTICAL_PAGE, BitDepth::B1), LV_COLOR_FORMAT_I1, false, true),
+            new LVGLFormat(new FormatSpec(PixelFormat::MONO_VERTICAL_PAGE, BitDepth::B1, bit_order: BitOrder::MSB_FIRST), LV_COLOR_FORMAT_I1, false, false),
         ];
     }
 
-    /** LVGL's color format for $format among $from, compared with equals(); null when it is not there. */
-    public static function colorFormat(FormatSpec $format, array $from): ?int
+    /** The entry for $format among $from, compared with equals(); null when it is not there. */
+    public static function format(FormatSpec $format, array $from): ?LVGLFormat
     {
-        foreach(self::formats() as [$spec, $cf, ])
+        foreach(self::formats() as $entry)
         {
-            if($spec->equals($format))
+            if($entry->spec->equals($format))
             {
                 foreach($from as $stated)
                 {
                     if($stated->equals($format))
                     {
-                        return $cf;
+                        return $entry;
                     }
                 }
             }
         }
 
         return null;
+    }
+
+    /** LVGL's color format for $format among $from; null when it is not there. */
+    public static function colorFormat(FormatSpec $format, array $from): ?int
+    {
+        return self::format($format, $from)?->colorFormat;
     }
 
     /**
@@ -176,9 +187,10 @@ class LVGLEngine extends RenderingEngineAdapter
     protected function validateInstallation(): void
     {
         if(! function_exists('lv_vector_path_append_segments') || ! function_exists('lv_obj_set_style_bg_color') || ! property_exists('lv_matrix_t', 'm')
-            || ! property_exists('lv_draw_buf_t', 'data_size') || ! defined('LV_GRADIENT_MAX_STOPS') || ! defined('LV_INV_BUF_SIZE'))
+            || ! property_exists('lv_draw_buf_t', 'data_size') || ! defined('LV_GRADIENT_MAX_STOPS') || ! defined('LV_INV_BUF_SIZE')
+            || ! function_exists('lv_malloc_zeroed') || ! function_exists('lv_free') || ! function_exists('lv_draw_i1_convert_to_vtiled'))
         {
-            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS and LV_INV_BUF_SIZE: install it using 'pie install php-io-extensions/lvgl'");
+            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS, LV_INV_BUF_SIZE, lv_malloc_zeroed(), lv_free() and lv_draw_i1_convert_to_vtiled(): install it using 'pie install php-io-extensions/lvgl'");
         }
     }
 

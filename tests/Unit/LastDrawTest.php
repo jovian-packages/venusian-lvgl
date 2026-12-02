@@ -12,6 +12,7 @@ use Surface\Contracts\Graphics\Painter;
 use Surface\Contracts\Engines\FrameHolds;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\NutsAndBolts\BitDepth;
+use Surface\Contracts\NutsAndBolts\Endianness;
 use Surface\Contracts\NutsAndBolts\PixelFormat;
 
 /*
@@ -385,3 +386,23 @@ it('draws several changes in one request, and a run of requests each drawn as LA
         'the group added' => [[80, 10], pixel('green')],
     ]);
 });
+
+it('redraws a moved picture in place in every row format it makes, read in the memory\'s own format', function (FormatSpec $format, array $picture, array $background): void {
+    $move = recorder()->group()->add(square(10, 10, 20, white()));
+    $frame = engine()->frame(new OffscreenSurface(100, 100, 1.0, [$format]));
+    held($frame, FrameHolds::NOTHING, list_of(recorder()->group()->add($move)));
+    $move->setTransform(Affine::translation(50, 50));
+    $changed = held($frame, FrameHolds::LAST_DRAW, list_of(recorder()->group()->add($move)))->changed;
+
+    expect($changed)->not->toBe([])
+        ->and($changed)->not->toBe([[0, 0, 100, 100]])
+        ->and(rgba($frame, 20, 20))->toBe($background)
+        ->and(rgba($frame, 70, 70))->toBe($picture);
+})->with([
+    'RGB565' => [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::LSB), [255, 255, 255, 255], [0, 0, 0, 255]],
+    'RGB565, high byte first' => [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B16, endianness: Endianness::MSB), [255, 255, 255, 255], [0, 0, 0, 255]],
+    'L8' => [new FormatSpec(PixelFormat::ROW_MAJOR, BitDepth::B8), [254, 254, 254, 255], [0, 0, 0, 255]],
+    'BGRA straight' => [FormatSpec::bgra8Straight(), [254, 254, 254, 254], [0, 0, 0, 0]],
+    'BGRA premultiplied' => [FormatSpec::bgra8Premultiplied(), [254, 254, 254, 254], [0, 0, 0, 0]],
+    '1-bit rows' => [new FormatSpec(PixelFormat::MONO_HORIZONTAL, BitDepth::B1), [255, 255, 255, 255], [0, 0, 0, 255]],
+]);

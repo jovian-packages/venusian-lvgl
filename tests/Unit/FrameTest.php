@@ -14,6 +14,7 @@ use Surface\Contracts\Graphics\Painter;
 use Surface\Contracts\Engines\FrameHolds;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Contracts\NutsAndBolts\BitDepth;
+use Surface\Contracts\NutsAndBolts\BitOrder;
 use Jovian\Rendering\LVGL\Engine\LVGLFrame;
 use Jovian\Rendering\LVGL\Engine\LVGLEngine;
 use Surface\Contracts\Engines\EngineException;
@@ -46,9 +47,10 @@ it('is the engine registered as lvgl', function (): void {
         ->and(engine()->takes())->toBe([PixelMemory::class]);
 });
 
-it('states the formats LVGL draws correctly, RGB565 first, and 1-bit rows only in memory of its own', function (): void {
+it('states the formats LVGL draws correctly, RGB565 first, and 1-bit rows and vertical pages only in memory of its own', function (): void {
     expect(engine()->draws())->toEqual([rgb565(), rgb565High(), gray8(), FormatSpec::bgra8Straight(), FormatSpec::bgra8Premultiplied()])
-        ->and(engine()->makes())->toEqual([rgb565(), rgb565High(), gray8(), FormatSpec::bgra8Straight(), FormatSpec::bgra8Premultiplied(), mono()]);
+        ->and(engine()->makes())->toEqual([rgb565(), rgb565High(), gray8(), FormatSpec::bgra8Straight(), FormatSpec::bgra8Premultiplied(), mono(),
+            new FormatSpec(PixelFormat::MONO_VERTICAL_PAGE, BitDepth::B1), new FormatSpec(PixelFormat::MONO_VERTICAL_PAGE, BitDepth::B1, bit_order: BitOrder::MSB_FIRST)]);
 });
 
 it('makes the memory of a frame of its own outside PHP, so a large frame does not grow PHP memory by its size', function (): void {
