@@ -300,9 +300,11 @@ it('refuses lent memory in a format it does not draw, naming the formats', funct
     'RGBA premultiplied' => [FormatSpec::rgba8Premultiplied()],
 ]);
 
-it('refuses a surface that lends only what it does not take', function (): void {
-    expect(fn () => engine()->frame(lending(100, 100, 1.0, new stdClass(), [stdClass::class])))
-        ->toThrow(EngineException::class, 'the surface lends stdClass');
+it('makes a frame of its own, in the first format wanted, on a surface that lends only another form', function (): void {
+    $frame = engine()->frame(lending(100, 100, 1.0, new stdClass(), [stdClass::class], [rgb565()]));
+
+    expect($frame->give(PixelMemory::class)->format->equals(rgb565()))->toBeTrue()
+        ->and($frame->give(PixelMemory::class)->width)->toBe(100);
 });
 
 it('refuses a size LVGL cannot make', function (): void {

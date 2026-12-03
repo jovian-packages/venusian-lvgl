@@ -132,33 +132,28 @@ class LVGLEngine extends RenderingEngineAdapter
     }
 
     /**
-     * A frame in memory of its own at the surface's size, in the first format the surface wants that makes() names, or
-     * the first makes() answers when it wants none of them; or in the PixelMemory the surface lends.
+     * A frame in the PixelMemory the surface lends, or, when it lends no PixelMemory, in memory of its own at the
+     * surface's size, in the first format the surface wants that makes() names, or the first makes() answers when it
+     * wants none of them.
      */
     public function frame(DrawingSurface $surface): LVGLFrame
     {
         [$width, $height] = $surface->size();
-        $lends = $surface->lends();
-        if($lends === [])
-        {
-            $made = $this->makes()[0];
-            foreach($surface->formats() as $wanted)
-            {
-                if(! is_null(self::colorFormat($wanted, $this->makes())))
-                {
-                    $made = $wanted;
-                    break;
-                }
-            }
-
-            return LVGLFrame::own($this, $width, $height, $surface->scale(), $made);
-        }
-        if(in_array(PixelMemory::class, $lends, true))
+        if(in_array(PixelMemory::class, $surface->lends(), true))
         {
             return LVGLFrame::lent($this, $this->lent($surface->lend(PixelMemory::class), $width, $height), $surface->scale());
         }
+        $made = $this->makes()[0];
+        foreach($surface->formats() as $wanted)
+        {
+            if(! is_null(self::colorFormat($wanted, $this->makes())))
+            {
+                $made = $wanted;
+                break;
+            }
+        }
 
-        throw new EngineException('LVGL draws onto '.implode(', ', $this->takes()).'; the surface lends '.implode(', ', $lends).'.');
+        return LVGLFrame::own($this, $width, $height, $surface->scale(), $made);
     }
 
     public function execute(FrameRequest $request): FrameResponse

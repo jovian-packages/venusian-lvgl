@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-03
+
+* `frame()` takes the memory a surface lends as `PixelMemory`, and otherwise makes a frame of its own from `formats()`, whether the surface lends nothing or only forms the engine does not take (topside 93f3ab1): the "lends only another form" refusal is gone. A test: a surface lending only another form gets a frame of the engine's own in its first wanted format. [engine](architecture/engine.md)
+
 ## 2026-12-01
 
 * Vertical pages, for the SSD1306 panel: `makes()` answers `MONO_VERTICAL_PAGE` low bit first and high bit first, each an `LVGLFormat` entry made from the I1 frame by pages; `draws()` is unchanged. The frame draws into its own I1 frame, rows grown to the next multiple of 8, and gives a page buffer from `lv_malloc_zeroed()` (ext-lvgl f68344e) held by an `LVGLPages`; after each draw it makes only the pages the flushed areas touch, one `lv_draw_i1_convert_to_vtiled()` call a page, and grows `changed` to whole pages inside the frame. A width that is not a multiple of 8 is refused with LVGL's rule. The page bytes are the probe in the design page; tests assert the format, address, stride, changed areas, shortcut, refusal and release, and read pixels when topside's muxer manager is built. Built against topside adb7705; 144 tests on NTS and ZTS. [driver](design/driver.md) [engine](architecture/engine.md)

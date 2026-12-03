@@ -5,7 +5,7 @@ description: The lvgl engine as built - its pieces, what a frame holds, what eac
 resource: src/Engine/
 tags: [lvgl, engines]
 status: draft
-generated: { by: claude-opus/5.5, at: 2026-12-01T23:30:00Z }
+generated: { by: claude-sonnet/5.5, at: 2026-12-03T06:46:22Z }
 sources:
   - id: engine
     resource: src/Engine/
@@ -19,7 +19,7 @@ sources:
 
 | Class | What it is |
 |---|---|
-| `LVGLEngine` | extends topside's `RenderingEngineAdapter`; registered as `lvgl` on topside's `EngineManager`; checks ext-lvgl for what it calls when it is made and starts LVGL if it is not; states its formats, each with LVGL's color format and whether it is drawn into lent memory; makes frames and keeps none of them; keeps each compiled picture for as long as the picture lives[^engine] |
+| `LVGLEngine` | extends topside's `RenderingEngineAdapter`; registered as `lvgl` on topside's `EngineManager`; checks ext-lvgl for what it calls when it is made and starts LVGL if it is not; states its formats, each with LVGL's color format and whether it is drawn into lent memory; makes a frame in the `PixelMemory` a surface lends, else, whether it lends nothing or only other forms, a frame of its own in the first of its `formats()` that `makes()` names, else the first of `makes()`; keeps none of the frames; keeps each compiled picture for as long as the picture lives[^engine] |
 | `LVGLFrame` | one frame's memory, the display on it, its 32-bit source and the canvas that draws into the source; held weakly by the callables LVGL keeps, and released when dropped |
 | `LVGLWalker` | topside's `SceneReader`: one request's walk into nodes, and each picture's place in paint order |
 | `LVGLNode` | a group or a picture in a walk: the transform to the frame's pixels, a group's opacity, the box |
