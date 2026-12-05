@@ -9,13 +9,18 @@ use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\NutsAndBolts\Paint;
 use Surface\Contracts\NutsAndBolts\Matrix;
+use Surface\Contracts\Graphics\GlyphReader;
 use Surface\Contracts\NutsAndBolts\Outline;
 use Surface\Contracts\NutsAndBolts\FillRule;
+use Surface\Contracts\NutsAndBolts\GlyphRun;
 use Surface\Contracts\NutsAndBolts\StrokeCap;
 use Surface\Contracts\Graphics\PictureReader;
+use Surface\NutsAndBolts\PathMemory;
 use Surface\Contracts\NutsAndBolts\SolidPaint;
 use Surface\Contracts\NutsAndBolts\StrokeJoin;
 use Surface\Contracts\NutsAndBolts\StrokeStyle;
+use Surface\Contracts\Engines\GlyphCapability;
+use Surface\Contracts\Engines\EngineCapability;
 use Surface\Contracts\NutsAndBolts\GradientPaint;
 use Surface\Contracts\NutsAndBolts\GradientSpread;
 
@@ -23,13 +28,18 @@ use Surface\Contracts\NutsAndBolts\GradientSpread;
  * Reads one picture into what LVGL's vector descriptor takes: each fill and each stroke is a path made from the
  * outline's memory in one call, with the transform current in the picture and the descriptor settings it needs.
  *
+ * A glyph run with outlines is compiled into LVGLItem paths; a run without outlines (bitmap face) painted with a solid
+ * color is recorded as an LVGLMask drawn via LV_COLOR_FORMAT_A8 image recoloring, while one painted with a gradient is
+ * left out and reported under GlyphCapability::MASKS.
+ *
  * What LVGL lacks is left out and named: a clip, with everything drawn under it until the restore of its save; a
- * stroke with a dash offset, or with a miter join whose limit is not a whole number LVGL's setter takes; a fill or
- * stroke painted with more gradient stops than LVGL holds.
+ * stroke with a dash offset, or with a miter join whose limit is not a whole number LVGL's setter takes; a fill,
+ * stroke or outline glyph run painted with more gradient stops than LVGL holds; a mask-only glyph run painted with a
+ * gradient.
  */
-class LVGLCompiler implements PictureReader
+class LVGLCompiler implements PictureReader, GlyphReader
 {
-    /** @var list<LVGLItem> */
+    /** @var list<LVGLItem|LVGLMask> */
     protected array $items = [];
 
     /** @var array{float, float, float, float, float, float} the transform current in the picture */
@@ -41,7 +51,7 @@ class LVGLCompiler implements PictureReader
     /** The number of saves open when a clip was left out; null while drawing. */
     protected ?int $leftOutAt = null;
 
-    /** @var array<string, Capability> */
+    /** @var array<string, EngineCapability> */
     protected array $missed = [];
 
     public static function compile(Picture $picture): LVGLPicture
@@ -149,6 +159,63 @@ class LVGLCompiler implements PictureReader
         $this->leftOutAt ??= count($this->saves);
     }
 
+    public function glyphs(GlyphRun $run, Paint $paint): void
+    {
+        if(! is_null($this->leftOutAt) || is_null($run->box()))
+        {
+            return;
+        }
+        $nonZero = $run->outline(FillRule::NON_ZERO);
+        $evenOdd = $run->outline(FillRule::EVEN_ODD);
+        if(! is_null($nonZero) || ! is_null($evenOdd))
+        {
+            $compiled = $this->paint($paint);
+            if(is_null($compiled))
+            {
+                return;
+            }
+            if(! is_null($nonZero))
+            {
+                $path = self::pathMemory($nonZero);
+                if(! is_null($path))
+                {
+                    $this->items[] = new LVGLItem(
+                        fill: true,
+                        path: $path,
+                        matrix: $this->matrix,
+                        paint: $compiled,
+                        rule: LV_VECTOR_FILL_NONZERO,
+                    );
+                }
+            }
+            if(! is_null($evenOdd))
+            {
+                $path = self::pathMemory($evenOdd);
+                if(! is_null($path))
+                {
+                    $this->items[] = new LVGLItem(
+                        fill: true,
+                        path: $path,
+                        matrix: $this->matrix,
+                        paint: $compiled,
+                        rule: LV_VECTOR_FILL_EVENODD,
+                    );
+                }
+            }
+
+            return;
+        }
+
+        if(! $paint instanceof SolidPaint)
+        {
+            $this->missed[GlyphCapability::MASKS->value] = GlyphCapability::MASKS;
+
+            return;
+        }
+
+        $this->items[] = new LVGLMask($run, $this->matrix, self::bytes($paint->components()));
+    }
+
     /**
      * $outer applied after $inner: a point goes through $inner, then $outer. Each is a, b, c, d, e, f, with
      * x′ = a·x + c·y + e and y′ = b·x + d·y + f.
@@ -194,8 +261,12 @@ class LVGLCompiler implements PictureReader
      */
     public static function path(Outline $outline): ?lv_vector_path_t
     {
-        $memory = $outline->memory();
-        if($memory->segments === 0)
+        return self::pathMemory($outline->memory());
+    }
+
+    public static function pathMemory(PathMemory $memory): ?lv_vector_path_t
+    {
+        if($memory->count === 0 || $memory->segments === 0)
         {
             return null;
         }

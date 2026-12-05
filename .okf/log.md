@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-05
+
+* Stage 5 typography: `LVGLEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `LVGLCompiler` implements `GlyphReader`. Outline runs (TrueType and CFF) compile via `lv_vector_path_append_segments()` with solid and <=`LV_GRADIENT_MAX_STOPS` gradients; solid mask-only runs compile to `LVGLMask` and draw in paint order onto `$premultiplied` via `lv_draw_image()` of `LV_COLOR_FORMAT_A8` with `recolor` and `opa` (whole-pixel upright snap and orthogonal rotation/scale). Mask-only runs with a gradient (proposal 25) or skew/reflection are left out and reported under `GlyphCapability::MASKS`. 159 passed on PHP 8.4 ZTS; breaking proposal 25 reporting fails `GlyphsTest`. [engine](architecture/engine.md)
+
 ## 2026-12-03
 
 * `frame()` takes the memory a surface lends as `PixelMemory`, and otherwise makes a frame of its own from `formats()`, whether the surface lends nothing or only forms the engine does not take (topside 93f3ab1): the "lends only another form" refusal is gone. A test: a surface lending only another form gets a frame of the engine's own in its first wanted format. [engine](architecture/engine.md)

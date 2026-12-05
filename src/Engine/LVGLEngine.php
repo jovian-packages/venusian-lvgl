@@ -9,6 +9,7 @@ use Surface\Engines\FrameResponse;
 use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Engines\GlyphEngine;
 use Surface\Contracts\NutsAndBolts\BitDepth;
 use Surface\Contracts\NutsAndBolts\BitOrder;
 use Surface\Contracts\Engines\FrameOutcome;
@@ -17,13 +18,14 @@ use Surface\Contracts\NutsAndBolts\PixelFormat;
 use Surface\Engines\RenderingEngineAdapter;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Engines\GlyphCapability;
 
 /**
  * LVGL as an engine. A list's paths are drawn by lv_draw_vector() into a 32-bit buffer of the frame's own, declared
  * ARGB8888, the one layer LVGL's vector drawing is correct on; the same memory is then declared premultiplied by a
  * second header and composited into the frame's memory, in its own format, by LVGL's image blend.
  */
-class LVGLEngine extends RenderingEngineAdapter
+class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine
 {
     /** @var WeakMap<Picture, LVGLPicture> each picture compiled, for as long as the picture lives */
     public readonly WeakMap $kept;
@@ -54,6 +56,18 @@ class LVGLEngine extends RenderingEngineAdapter
             Capability::QUADRATIC_SEGMENTS, Capability::GROUP_OPACITY, Capability::GRADIENT_SPREAD,
             Capability::STROKE_DASHES, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS => true,
             Capability::CLIP_TO_PATH, Capability::GRADIENT_UNLIMITED_STOPS => false,
+        };
+    }
+
+    /**
+     * LVGL draws glyph runs from their outlines as vector paths, and mask-only runs through an LV_COLOR_FORMAT_A8
+     * image recolored with the solid paint. A mask-only run painted with a gradient, or transformed with skew or
+     * reflection that lv_draw_image_dsc_t cannot represent, is left out and reported under GlyphCapability::MASKS.
+     */
+    public function supportsGlyphs(GlyphCapability $capability): bool
+    {
+        return match ($capability) {
+            GlyphCapability::RUNS, GlyphCapability::MASKS => true,
         };
     }
 

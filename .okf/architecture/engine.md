@@ -19,13 +19,13 @@ sources:
 
 | Class | What it is |
 |---|---|
-| `LVGLEngine` | extends topside's `RenderingEngineAdapter`; registered as `lvgl` on topside's `EngineManager`; checks ext-lvgl for what it calls when it is made and starts LVGL if it is not; states its formats, each with LVGL's color format and whether it is drawn into lent memory; makes a frame in the `PixelMemory` a surface lends, else, whether it lends nothing or only other forms, a frame of its own in the first of its `formats()` that `makes()` names, else the first of `makes()`; keeps none of the frames; keeps each compiled picture for as long as the picture lives[^engine] |
+| `LVGLEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine`; registered as `lvgl` on topside's `EngineManager`; checks ext-lvgl for what it calls when it is made and starts LVGL if it is not; states its formats, each with LVGL's color format and whether it is drawn into lent memory; makes a frame in the `PixelMemory` a surface lends, else, whether it lends nothing or only other forms, a frame of its own in the first of its `formats()` that `makes()` names, else the first of `makes()`; keeps none of the frames; keeps each compiled picture for as long as the picture lives[^engine] |
 | `LVGLFrame` | one frame's memory, the display on it, its 32-bit source and the canvas that draws into the source; held weakly by the callables LVGL keeps, and released when dropped |
 | `LVGLWalker` | topside's `SceneReader`: one request's walk into nodes, and each picture's place in paint order |
 | `LVGLNode` | a group or a picture in a walk: the transform to the frame's pixels, a group's opacity, the box |
-| `LVGLCompiler` | topside's `PictureReader`: one picture into `LVGLItem`s, each path made in one call from the outline's memory |
-| `LVGLPicture` | the items and what the picture missed; frees its paths with it |
-| `LVGLItem`, `LVGLPaint` | a fill or a stroke with its settings, and what it is painted with; each sets itself on LVGL's vector descriptor |
+| `LVGLCompiler` | topside's `PictureReader` and `GlyphReader`: one picture into `LVGLItem`s and `LVGLMask`s, each vector path made in one call from the outline's memory |
+| `LVGLPicture` | the items (`LVGLItem` and `LVGLMask`) and what the picture missed; frees its vector paths with it |
+| `LVGLItem`, `LVGLPaint`, `LVGLMask` | a vector fill or stroke with its settings and paint, or a mask-only glyph run drawn via `lv_draw_image()` of an `LV_COLOR_FORMAT_A8` buffer with `recolor` |
 | `LVGLBuffer` | an owner that destroys an LVGL draw buffer when its last reference goes; a frame's own memory is held through one |
 | `LVGLFormat` | one format the engine states: the spec, LVGL's color format, whether it is drawn into lent memory, and for vertical pages their bit order |
 | `LVGLPages` | a frame's vertical pages in memory from LVGL's allocator, freed when its last reference goes; makes each page from its 8-row band of the I1 frame with `lv_draw_i1_convert_to_vtiled()` |
@@ -43,6 +43,10 @@ The frame's memory (its own, or lent), a display in DIRECT mode on that memory w
 | `LAST_DRAW`, the record set, no more than `LV_INV_BUF_SIZE` boxes changed | redrawn in each merged area only | those areas refreshed | the areas LVGL flushed; none when nothing changed |
 | `LAST_DRAW`, the record not set, or more boxes than that | drawn whole | the whole screen refreshed | the whole frame |
 | `BACKDROP` | drawn whole | composited through a canvas layer over the memory, nothing cleared | the whole frame |
+
+# Glyphs
+
+`LVGLEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `LVGLCompiler` implements `GlyphReader`. Outline runs (TrueType quadratics and CFF cubics) compile once to `LVGLItem` paths via `lv_vector_path_append_segments()` with full solid and gradient paint support (subject to `LV_GRADIENT_MAX_STOPS`). Mask-only runs (bitmap faces) painted with a solid color compile to `LVGLMask` and draw in exact paint order inside `drawNodes()` by flushing any open vector descriptor and calling `lv_draw_image()` onto the premultiplied header (`$premultiplied`) with an `LV_COLOR_FORMAT_A8` buffer over the mask's address, `recolor` and `opa`, snapping upright translations to whole device pixels and supporting orthogonal rotation/scale via `rotation`/`scale_x`/`scale_y`. Because `ext-lvgl`'s `lv_draw_image_dsc_t` has no `bitmap_mask_src` and cannot represent skew or reflection, a mask-only run painted with a gradient (proposal 25) or transformed with skew/reflection is left out and reported under `GlyphCapability::MASKS`.
 
 # Measured
 

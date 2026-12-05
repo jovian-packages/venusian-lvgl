@@ -8,6 +8,8 @@ use Surface\Contracts\Graphics\Group;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Graphics\SceneReader;
+use Surface\Contracts\Engines\GlyphCapability;
+use Surface\Contracts\Engines\EngineCapability;
 
 /**
  * One request's walk over the lists: a node for each group and each occurrence of a picture, each with the transform
@@ -23,7 +25,7 @@ use Surface\Contracts\Graphics\SceneReader;
  */
 class LVGLWalker implements SceneReader
 {
-    /** @var array<string, Capability> */
+    /** @var array<string, EngineCapability> */
     protected array $missed = [];
 
     /** How many groups deep the walk is inside a group that is left out; 0 while drawing. */
@@ -43,7 +45,7 @@ class LVGLWalker implements SceneReader
     /** @param WeakMap<Picture, LVGLPicture> $kept the pictures compiled by earlier walks */
     public function __construct(
         protected readonly WeakMap $kept,
-        float $scale,
+        protected readonly float $scale,
         protected readonly int $width,
         protected readonly int $height,
     ) {
@@ -58,7 +60,7 @@ class LVGLWalker implements SceneReader
         $this->places = [["L{$index}", [], []]];
     }
 
-    /** @return list<Capability> */
+    /** @return list<EngineCapability> */
     public function missed(): array
     {
         return array_values($this->missed);
@@ -114,6 +116,13 @@ class LVGLWalker implements SceneReader
         $compiled = $this->kept[$picture] ??= LVGLCompiler::compile($picture);
         $this->missed += $compiled->missed;
         $parent = $this->open[array_key_last($this->open)];
+        foreach($compiled->items as $item)
+        {
+            if($item instanceof LVGLMask && is_null(LVGLMask::decompose(LVGLCompiler::multiply($parent->base, $item->matrix), $this->scale)))
+            {
+                $this->missed[GlyphCapability::MASKS->value] = GlyphCapability::MASKS;
+            }
+        }
         $bounds = $picture->bounds();
         $box = is_null($bounds) ? null : LVGLNode::pixels($bounds, $parent->base, $this->width, $this->height);
         $parent->children[] = new LVGLNode($picture, $parent->base, 1.0, $compiled, $box);

@@ -3,17 +3,17 @@
 namespace Jovian\Rendering\LVGL\Engine;
 
 use lv_draw_vector_dsc_t;
-use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Engines\EngineCapability;
 
 /**
- * A picture made ready for LVGL: its fills and strokes, and what the picture used that LVGL lacks. Its paths are
- * LVGL's, freed when the picture is.
+ * A picture made ready for LVGL: its fills, strokes and mask-only glyph runs, and what the picture used that LVGL
+ * lacks. Its vector paths are LVGL's, freed when the picture is.
  */
 class LVGLPicture
 {
     /**
-     * @param list<LVGLItem> $items
-     * @param array<string, Capability> $missed by the capability's value
+     * @param list<LVGLItem|LVGLMask> $items
+     * @param array<string, EngineCapability> $missed by the capability's value
      */
     public function __construct(
         public readonly array $items,
@@ -21,7 +21,7 @@ class LVGLPicture
     ) {}
 
     /**
-     * Adds each fill and stroke to $dsc under $base, the transform from the picture's space to the layer's pixels.
+     * Adds each vector fill and stroke to $dsc under $base, the transform from the picture's space to the layer's pixels.
      *
      * @param array{float, float, float, float, float, float} $base
      */
@@ -29,7 +29,10 @@ class LVGLPicture
     {
         foreach($this->items as $item)
         {
-            $item->add($dsc, $base);
+            if($item instanceof LVGLItem)
+            {
+                $item->add($dsc, $base);
+            }
         }
     }
 
@@ -37,7 +40,7 @@ class LVGLPicture
     {
         foreach($this->items as $item)
         {
-            if($item->path->pointer() !== 0)
+            if($item instanceof LVGLItem && $item->path->pointer() !== 0)
             {
                 lv_vector_path_delete($item->path);
             }

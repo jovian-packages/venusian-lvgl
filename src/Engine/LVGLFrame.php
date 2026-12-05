@@ -6,6 +6,7 @@ use lv_obj_t;
 use lv_area_t;
 use lv_layer_t;
 use lv_event_t;
+use lv_point_t;
 use lv_display_t;
 use lv_color32_t;
 use WeakReference;
@@ -17,10 +18,11 @@ use Surface\Engines\PixelMemory;
 use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Contracts\Engines\FrameHolds;
-use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Typography\MaskDepth;
 use Surface\Contracts\NutsAndBolts\BitDepth;
 use Surface\Contracts\Engines\EngineException;
 use Surface\Contracts\NutsAndBolts\PixelFormat;
+use Surface\Contracts\Engines\EngineCapability;
 
 /**
  * One frame's memory, the LVGL display on it, and the 32-bit source its lists are drawn into.
@@ -72,7 +74,7 @@ class LVGLFrame implements Frame
     /** @var list<array{WeakReference<DrawList>, int}> the lists the last draw through the display drew, held weakly, in order, each with its revision then */
     protected array $lastLists = [];
 
-    /** @var list<Capability> what the lists the last draw through the display drew used that LVGL lacks */
+    /** @var list<EngineCapability> what the lists the last draw through the display drew used that LVGL lacks */
     protected array $lastMissed = [];
 
     /** @var list<array{int, int, int, int}> the areas the flush callable was handed in this request, as x, y, width, height */
@@ -192,7 +194,7 @@ class LVGLFrame implements Frame
      * Draws $lists in order, the first under the rest, as $holds says the memory is.
      *
      * @param list<DrawList> $lists
-     * @return array{list<array{int, int, int, int}>, list<Capability>} the regions changed and what the lists used that LVGL lacks
+     * @return array{list<array{int, int, int, int}>, list<EngineCapability>} the regions changed and what the lists used that LVGL lacks
      */
     public function draw(array $lists, FrameHolds $holds): array
     {
@@ -236,7 +238,7 @@ class LVGLFrame implements Frame
      * Draws $lists into the frame's memory as draw() says.
      *
      * @param list<DrawList> $lists
-     * @return array{list<array{int, int, int, int}>, list<Capability>}
+     * @return array{list<array{int, int, int, int}>, list<EngineCapability>}
      */
     protected function drawn(array $lists, FrameHolds $holds): array
     {
@@ -656,8 +658,22 @@ class LVGLFrame implements Frame
             }
             if(! is_null($node->picture))
             {
-                $run ??= $this->open($argb);
-                $node->picture->add($run[1], LVGLCompiler::multiply($offset, $node->base));
+                $base = LVGLCompiler::multiply($offset, $node->base);
+                foreach($node->picture->items as $item)
+                {
+                    if($item instanceof LVGLItem)
+                    {
+                        $run ??= $this->open($argb);
+                        $item->add($run[1], $base);
+                        continue;
+                    }
+                    if(! is_null($run))
+                    {
+                        $this->close(...$run);
+                        $run = null;
+                    }
+                    $this->drawMask($premultiplied, $item, $base);
+                }
                 continue;
             }
             if(! is_null($run))
@@ -748,6 +764,68 @@ class LVGLFrame implements Frame
         } finally {
             lv_draw_vector_dsc_delete($dsc);
             lv_canvas_finish_layer($this->canvas ?? throw new EngineException('This frame was released.'), $layer);
+        }
+    }
+
+    /**
+     * Draws one mask-only glyph run onto $premultiplied via lv_draw_image() of an LV_COLOR_FORMAT_A8 buffer over the
+     * mask's address, recolored with its solid paint. Upright translations snap to whole device pixels; orthogonal
+     * rotations and scales use LVGL's image transform; skew and reflection are left out (reported by LVGLWalker).
+     *
+     * @param array{float, float, float, float, float, float} $base
+     */
+    protected function drawMask(lv_draw_buf_t $premultiplied, LVGLMask $item, array $base): void
+    {
+        $total = LVGLCompiler::multiply($base, $item->matrix);
+        $decomposed = LVGLMask::decompose($total, $this->scale);
+        if(is_null($decomposed))
+        {
+            return;
+        }
+        $mask = $item->run->mask($this->scale, MaskDepth::ONE_BYTE);
+        if(is_null($mask) || $mask->width <= 0 || $mask->height <= 0)
+        {
+            return;
+        }
+
+        $maskBuffer = self::header(null, LV_COLOR_FORMAT_A8, 0, 0, $mask->width, $mask->height, $mask->stride, $mask->address);
+        [$r, $g, $b, $a] = $item->color;
+        $dsc = new lv_draw_image_dsc_t();
+        lv_draw_image_dsc_init($dsc);
+        $dsc->src = $maskBuffer;
+        $dsc->recolor = lv_color_make($r, $g, $b);
+        $dsc->opa = $a;
+
+        if($decomposed['upright'])
+        {
+            $px = (int) floor($total[4] + 0.5) + $mask->left;
+            $py = (int) floor($total[5] + 0.5) + $mask->top;
+        }
+        else
+        {
+            $mx = $total[0] * ($mask->left / $this->scale) + $total[2] * ($mask->top / $this->scale) + $total[4];
+            $my = $total[1] * ($mask->left / $this->scale) + $total[3] * ($mask->top / $this->scale) + $total[5];
+            $px = (int) round($mx);
+            $py = (int) round($my);
+            $pivot = new lv_point_t();
+            $pivot->x = 0;
+            $pivot->y = 0;
+            $dsc->pivot = $pivot;
+            $dsc->rotation = $decomposed['rotation'];
+            $dsc->scale_x = $decomposed['scaleX'];
+            $dsc->scale_y = $decomposed['scaleY'];
+            $dsc->antialias = 1;
+        }
+
+        $at = self::area($px, $py, $px + $mask->width - 1, $py + $mask->height - 1);
+        $canvas = $this->canvas ?? throw new EngineException('This frame was released.');
+        lv_canvas_set_draw_buf($canvas, $premultiplied);
+        $layer = null;
+        lv_canvas_init_layer($canvas, $layer);
+        try {
+            lv_draw_image($layer, $dsc, $at);
+        } finally {
+            lv_canvas_finish_layer($canvas, $layer);
         }
     }
 
