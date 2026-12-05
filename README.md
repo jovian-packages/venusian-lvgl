@@ -59,6 +59,7 @@ $memory = $frame->give(PixelMemory::class);      // address, width, height, stri
   - `BACKDROP`: composited through a canvas layer over the frame's memory, which clears nothing and paints no bottom layer: every pixel the lists do not cover keeps what the frame held; the whole frame changed.
   It never reads the request's `$formats`: the memory is in the format it is, and converting it is a middleware's work. It draws only into a frame of its own class.
 - **Drawing.** Paths with quadratic and cubic segments, both fill rules, solid colors, linear and radial gradients with every spread and up to `LV_GRADIENT_MAX_STOPS` (16) stops, hard stops, caps, joins, whole-number miter limits, dashes, group opacity, save, restore and transforms are LVGL's own. A path reaches LVGL from its own memory in one call; a transform is written into LVGL's matrix as `[a, c, e, b, d, f, 0, 0, 1]`.
+- **Glyph runs.** The engine is a `GlyphEngine`, and answers yes to `GlyphCapability::RUNS` and `GlyphCapability::MASKS`; its compiler is a `GlyphReader`. ext-lvgl binds none of `draw/lv_draw_label.h`, whose calls take a string or a letter, so no run is drawn by glyph number. A run whose face has outlines is filled from `GlyphRun::outline()` as LVGL vector paths, one for each fill rule it answers, each in one call, with the solid and gradient paints every path takes. A run whose face has no outlines is drawn from `GlyphRun::mask()` at the frame's scale, one byte a pixel: `lv_draw_image()` of an `LV_COLOR_FORMAT_A8` buffer over the mask's memory, painted in the paint's color by the descriptor's `recolor`, in its place among the paths. It lands on a whole device pixel when the transform is a translation, and is turned and scaled by the descriptor's rotation and scale under a transform that keeps right angles. The mask and its buffer header are kept with the compiled picture, one for each frame scale, so a redraw asks the run for nothing. A run under a clip is left out with the rest of what the clip covers.
 - **What LVGL lacks** is left out, and the rest is drawn:
 
 | Capability | Left out |
@@ -67,6 +68,7 @@ $memory = $frame->give(PixelMemory::class);      // address, width, height, stri
 | `STROKE_DASHES` | a stroke whose dash offset is not 0: LVGL takes no offset |
 | `STROKE_MITER_LIMIT` | a stroke with a miter join whose limit is not a whole number from 1 to 65535: LVGL takes a `uint16_t`, and a rounded limit would draw another join |
 | `GRADIENT_UNLIMITED_STOPS` | the fill or stroke painted with more than 16 stops |
+| `GlyphCapability::MASKS` | a glyph run of a face with no outlines painted with a gradient, since `recolor` is one color and ext-lvgl's image descriptor has no `bitmap_mask_src`; and one under a skew or a reflection, which the descriptor's rotation and scale cannot give |
 
 The response's `missed` names the capabilities it missed; `supports()` answers beforehand, and one `CapabilityMissing` mail (`engine.capability.missing.lvgl`) goes out the first time each is missed, through topside's `RenderingEngineAdapter`. The design, with its evidence, is [`.okf/design/driver.md`](.okf/design/driver.md).
 

@@ -18,7 +18,6 @@ use Surface\Engines\PixelMemory;
 use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Contracts\Engines\FrameHolds;
-use Surface\Contracts\Typography\MaskDepth;
 use Surface\Contracts\NutsAndBolts\BitDepth;
 use Surface\Contracts\Engines\EngineException;
 use Surface\Contracts\NutsAndBolts\PixelFormat;
@@ -782,13 +781,12 @@ class LVGLFrame implements Frame
         {
             return;
         }
-        $mask = $item->run->mask($this->scale, MaskDepth::ONE_BYTE);
-        if(is_null($mask) || $mask->width <= 0 || $mask->height <= 0)
+        $cached = $item->buffer($this->scale);
+        if(is_null($cached))
         {
             return;
         }
-
-        $maskBuffer = self::header(null, LV_COLOR_FORMAT_A8, 0, 0, $mask->width, $mask->height, $mask->stride, $mask->address);
+        [$mask, $maskBuffer] = $cached;
         [$r, $g, $b, $a] = $item->color;
         $dsc = new lv_draw_image_dsc_t();
         lv_draw_image_dsc_init($dsc);

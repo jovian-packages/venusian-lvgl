@@ -2,23 +2,28 @@
 
 declare(strict_types=1);
 
+use Jovian\Rendering\LVGL\Engine\LVGLCompiler;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\FrameHolds;
 use Surface\Contracts\Engines\GlyphCapability;
 use Surface\Contracts\Engines\GlyphEngine;
 use Surface\Contracts\Engines\Mail\CapabilityMissing;
+use Surface\Contracts\Graphics\GlyphReader;
 use Surface\Contracts\Graphics\Painter;
+use Surface\Contracts\Graphics\PictureReader;
 use Surface\Contracts\NutsAndBolts\FillRule;
 use Surface\NutsAndBolts\Affine;
 use Surface\NutsAndBolts\FormatSpec;
 use Surface\NutsAndBolts\LinearGradient;
 
-it('implements GlyphEngine and supports runs and masks', function (): void {
+it('implements GlyphEngine, uses a GlyphReader compiler, and supports runs and masks', function (): void {
     $engine = engine();
 
     expect($engine)->toBeInstanceOf(GlyphEngine::class)
         ->and($engine->supportsGlyphs(GlyphCapability::RUNS))->toBeTrue()
-        ->and($engine->supportsGlyphs(GlyphCapability::MASKS))->toBeTrue();
+        ->and($engine->supportsGlyphs(GlyphCapability::MASKS))->toBeTrue()
+        ->and(is_subclass_of(LVGLCompiler::class, GlyphReader::class))->toBeTrue()
+        ->and(is_subclass_of(LVGLCompiler::class, PictureReader::class))->toBeTrue();
 });
 
 it('draws TrueType box and quadratic-arch runs and CFF cubic runs via outlines with solid and gradient paints', function (): void {
@@ -219,4 +224,32 @@ it('supports LAST_DRAW partial redraws, BACKDROP, RGB565 frames and empty whites
     } finally {
         @unlink($ttf);
     }
+});
+
+it('keeps the A8 draw buffer header of a glyph mask on the compiled picture across frames and snaps group translations', function (): void {
+    $spy = countingRun(bitmapRun(4, 4, left: 0, top: 0));
+    $picture = recorder()->record(fn (Painter $p) => $p->glyphs($spy, red()));
+    $holder = recorder()->group()->setTransform(Affine::translation(15.7, 25.3));
+    $holder->add($picture);
+    $root = recorder()->group()->add($holder);
+
+    $frame = lentFrame(FormatSpec::bgra8Premultiplied(), 100, 100, 1.0);
+    held($frame, FrameHolds::NOTHING, list_of($root));
+    expect($spy->maskCalls)->toBe(1)
+        ->and(rgba($frame, 16, 25))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 19, 28))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 15, 25))->toBe([0, 0, 0, 0])
+        ->and(rgba($frame, 20, 25))->toBe([0, 0, 0, 0]);
+
+    $holder->setTransform(Affine::translation(30.4, 12.6));
+    held($frame, FrameHolds::LAST_DRAW, list_of($root));
+    expect($spy->maskCalls)->toBe(1)
+        ->and(rgba($frame, 30, 13))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 33, 16))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 29, 13))->toBe([0, 0, 0, 0]);
+
+    $holder->setTransform(Affine::translation(50.0, 20.0)->multiply(Affine::rotation(M_PI / 2.0)));
+    held($frame, FrameHolds::LAST_DRAW, list_of($root));
+    expect($spy->maskCalls)->toBe(1)
+        ->and(rgba($frame, 48, 22))->toBe([255, 0, 0, 255]);
 });

@@ -11,7 +11,9 @@ use Surface\NutsAndBolts\FaceMetrics;
 use Surface\NutsAndBolts\FontRequest;
 use Surface\NutsAndBolts\FontSource;
 use Surface\NutsAndBolts\GlyphMask;
+use Surface\NutsAndBolts\GlyphMemory;
 use Surface\NutsAndBolts\OutlineMemory;
+use Surface\NutsAndBolts\PathMemory;
 use Surface\NutsAndBolts\ShapedMemory;
 use Surface\Typography\Drivers\PHP\PHPMemory;
 use Surface\Typography\Drivers\PHP\PHPOwned;
@@ -461,4 +463,60 @@ function nestedSquaresRun(FillRule $rule, float $size = 100.0): GlyphRun
     $typesetter->keepOutline($face, 1, $outline);
 
     return $typesetter->place(singleGlyphShapedRun(), 0, 1, $face, $size, 0.0, 50.0);
+}
+
+function countingRun(GlyphRun $inner): GlyphRun
+{
+    return new class($inner) implements GlyphRun
+    {
+        public int $outlineCalls = 0;
+
+        public int $maskCalls = 0;
+
+        public function __construct(private readonly GlyphRun $inner) {}
+
+        public function face(): FontFace
+        {
+            return $this->inner->face();
+        }
+
+        public function size(): float
+        {
+            return $this->inner->size();
+        }
+
+        public function memory(): GlyphMemory
+        {
+            return $this->inner->memory();
+        }
+
+        public function source(): FontSource
+        {
+            return $this->inner->source();
+        }
+
+        public function count(): int
+        {
+            return $this->inner->count();
+        }
+
+        public function box(): ?array
+        {
+            return $this->inner->box();
+        }
+
+        public function outline(FillRule $rule): ?PathMemory
+        {
+            $this->outlineCalls++;
+
+            return $this->inner->outline($rule);
+        }
+
+        public function mask(float $scale, MaskDepth $depth): ?GlyphMask
+        {
+            $this->maskCalls++;
+
+            return $this->inner->mask($scale, $depth);
+        }
+    };
 }

@@ -196,10 +196,10 @@ class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine
     protected function validateInstallation(): void
     {
         if(! function_exists('lv_vector_path_append_segments') || ! function_exists('lv_obj_set_style_bg_color') || ! property_exists('lv_matrix_t', 'm')
-            || ! property_exists('lv_draw_buf_t', 'data_size') || ! defined('LV_GRADIENT_MAX_STOPS') || ! defined('LV_INV_BUF_SIZE')
+            || ! property_exists('lv_draw_buf_t', 'data_size') || ! defined('LV_GRADIENT_MAX_STOPS') || ! defined('LV_INV_BUF_SIZE') || ! defined('LV_SCALE_NONE')
             || ! function_exists('lv_malloc_zeroed') || ! function_exists('lv_free') || ! function_exists('lv_draw_i1_convert_to_vtiled'))
         {
-            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS, LV_INV_BUF_SIZE, lv_malloc_zeroed(), lv_free() and lv_draw_i1_convert_to_vtiled(): install it using 'pie install php-io-extensions/lvgl'");
+            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS, LV_INV_BUF_SIZE, LV_SCALE_NONE, lv_malloc_zeroed(), lv_free() and lv_draw_i1_convert_to_vtiled(): install it using 'pie install php-io-extensions/lvgl'");
         }
     }
 
