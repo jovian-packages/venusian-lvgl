@@ -15,8 +15,6 @@ use Surface\NutsAndBolts\GlyphMemory;
 use Surface\NutsAndBolts\OutlineMemory;
 use Surface\NutsAndBolts\PathMemory;
 use Surface\NutsAndBolts\ShapedMemory;
-use Surface\Typography\Drivers\PHP\PHPMemory;
-use Surface\Typography\Drivers\PHP\PHPOwned;
 use Surface\Typography\Font;
 use Surface\Typography\Typography;
 
@@ -242,6 +240,8 @@ function configurePhpTypography(array $files): void
         'face' => 'php',
         'typesetter' => 'php',
         'rasterizer' => 'php',
+        'breaker' => 'php',
+        'orderer' => 'php',
         'files' => $files,
     ]);
 }
@@ -251,14 +251,28 @@ function typesetRun(string $text, string $family, float $size = 100.0): GlyphRun
     return Typography::set($text, new Font(new FontRequest([$family]), $size), 'en-US')->runs()[0];
 }
 
-/** @return array{FFI\CData, int} */
+/**
+ * Bytes an LVGL draw buffer holds, four to an ARGB8888 pixel, set through a canvas, and their address, good for as
+ * long as it is held.
+ *
+ * @return array{lv_draw_buf_t, int}
+ */
 function heldFixtureBytes(string $bytes): array
 {
-    $ffi = FFI::cdef();
-    $memory = $ffi->new('uint8_t['.max(1, strlen($bytes)).']');
-    FFI::memcpy($memory, $bytes, strlen($bytes));
+    $pixels = array_values(unpack('V*', str_pad($bytes, intdiv(strlen($bytes) + 3, 4) * 4, "\0")));
+    $memory = lv_draw_buf_create(count($pixels), 1, LV_COLOR_FORMAT_ARGB8888, 0) ?? throw new RuntimeException('LVGL allocated no memory.');
+    static $display = null;
+    if (is_null(lv_display_get_default())) {
+        $display = lv_display_create(1, 1) ?? throw new RuntimeException('LVGL made no display.');
+    }
+    $canvas = lv_canvas_create(null) ?? throw new RuntimeException('LVGL made no canvas.');
+    lv_canvas_set_draw_buf($canvas, $memory);
+    foreach ($pixels as $x => $pixel) {
+        lv_canvas_set_px($canvas, $x, 0, lv_color_make($pixel >> 16 & 0xFF, $pixel >> 8 & 0xFF, $pixel & 0xFF), $pixel >> 24);
+    }
+    lv_obj_delete($canvas);
 
-    return [$memory, $ffi->cast('uintptr_t', $ffi->cast('uint8_t*', FFI::addr($memory)))->cdata];
+    return [$memory, lv_draw_buf_goto_xy($memory, 0, 0)];
 }
 
 function singleGlyphShapedRun(): ShapedRun
@@ -269,15 +283,9 @@ function singleGlyphShapedRun(): ShapedRun
 
         public function __construct()
         {
-            $rec = PHPMemory::owned('int32_t', 6);
-            $rec[0] = 1;
-            $rec[1] = 0;
-            $rec[2] = 640;
-            $rec[3] = 0;
-            $rec[4] = 0;
-            $rec[5] = 0;
-            $base = PHPMemory::first($rec, 'int32_t');
-            $owner = new PHPOwned($rec);
+            // glyph, cluster, x and y advance, x and y offset
+            [$record, $base] = heldFixtureBytes(pack('l6', 1, 0, 640, 0, 0, 0));
+            $owner = (object) ['memory' => $record];
             $this->memory = new ShapedMemory(
                 count: 1,
                 glyphs: $base,
@@ -323,7 +331,7 @@ function bitmapRun(int $width, int $height, int $left = 0, int $top = 0, float $
 {
     configurePhpTypography([]);
     [$bytes, $address] = heldFixtureBytes(str_repeat(chr($coverage), $width * $height));
-    $owner = new PHPOwned($bytes);
+    $owner = (object) ['memory' => $bytes];
     $lent = new GlyphMask($address, $width, $height, $width, $left, $top, MaskDepth::ONE_BYTE, 255, $owner);
 
     $face = new class($lent, $size) implements FontFace
@@ -390,7 +398,7 @@ function nestedSquaresRun(FillRule $rule, float $size = 100.0): GlyphRun
     [$xy, $xyAt] = heldFixtureBytes(pack('s16', 0, 0, 400, 0, 400, 400, 0, 400, 100, 100, 300, 100, 300, 300, 100, 300));
     [$tags, $tagsAt] = heldFixtureBytes("\x01\x01\x01\x01\x01\x01\x01\x01");
     [$ends, $endsAt] = heldFixtureBytes(pack('S2', 3, 7));
-    $owner = new PHPOwned([$xy, $tags, $ends]);
+    $owner = (object) ['memory' => [$xy, $tags, $ends]];
     $outline = new OutlineMemory(
         points: 8,
         contours: 2,

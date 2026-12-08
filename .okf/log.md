@@ -1,5 +1,12 @@
 # Log
 
+## 2026-12-07
+
+* Fixed: an image whose pixels are refused with an `ImageException` is left out and reported, and the rest of the frame is drawn; the exception dropped the frame. `ImagesTest.php` gains 2 tests, which failed before. 198 passed on PHP 8.4 NTS and ZTS on macOS arm64 and 8.4 NTS on Linux x86_64, with topside 204ec2f; each of 5 breaks fails it. [engine](architecture/engine.md)
+* Images: `LVGLEngine` implements `ImageEngine` (`IMAGES` and `TRANSFORMS` true, `SIZE` and `SAMPLING` false) and `LVGLCompiler` implements `ImageReader`: an `LVGLImage`, new, is a rectangle LVGL's vector drawing fills with the image's pixels. `ImagesTest.php`, new, 35 tests. 196 passed on PHP 8.4 NTS and ZTS on macOS arm64 and 8.4 NTS on Linux x86_64, with topside b1493d3; each of 10 breaks fails it. [engine](architecture/engine.md)
+* Fixed: a stroke drawn after a gradient fill filled its path with that gradient. LVGL paints a gradient whatever the fill's opacity, so a stroke now sets a solid fill first. A test in `GradientTest.php` failed before it. [engine](architecture/engine.md)
+* `tests/Support/fonts.php` uses no FFI and none of topside's `php` drivers' memory: the fixtures' bytes are in an LVGL draw buffer. It names the line breaker and text orderer typesetting asks for. 160 passed on PHP 8.4 NTS and ZTS. [testing](runbooks/testing.md)
+
 ## 2026-12-05
 
 * `README.md` says how a glyph run is drawn: from its outline as vector paths, and a face with no outlines from its A8 mask by `lv_draw_image()` in `recolor`, kept by frame scale; the table gains `GlyphCapability::MASKS` for such a run painted with a gradient or under a skew or reflection. `SECURITY.md` says what is read of a run: its outline by `PathMemory`'s addresses and its mask where it lies, trusted, kept with the buffer header over it. [engine](architecture/engine.md)

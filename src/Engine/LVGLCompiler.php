@@ -7,20 +7,26 @@ use lv_grad_stop_t;
 use lv_vector_path_t;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\NutsAndBolts\Image;
 use Surface\Contracts\NutsAndBolts\Paint;
 use Surface\Contracts\NutsAndBolts\Matrix;
 use Surface\Contracts\Graphics\GlyphReader;
+use Surface\Contracts\Graphics\ImageReader;
 use Surface\Contracts\NutsAndBolts\Outline;
 use Surface\Contracts\NutsAndBolts\FillRule;
 use Surface\Contracts\NutsAndBolts\GlyphRun;
 use Surface\Contracts\NutsAndBolts\StrokeCap;
 use Surface\Contracts\Graphics\PictureReader;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\NutsAndBolts\PathMemory;
 use Surface\Contracts\NutsAndBolts\SolidPaint;
 use Surface\Contracts\NutsAndBolts\StrokeJoin;
 use Surface\Contracts\NutsAndBolts\StrokeStyle;
 use Surface\Contracts\Engines\GlyphCapability;
+use Surface\Contracts\Engines\ImageCapability;
 use Surface\Contracts\Engines\EngineCapability;
+use Surface\Contracts\Images\ImageException;
+use Surface\Contracts\NutsAndBolts\ImageSampling;
 use Surface\Contracts\NutsAndBolts\GradientPaint;
 use Surface\Contracts\NutsAndBolts\GradientSpread;
 
@@ -32,14 +38,16 @@ use Surface\Contracts\NutsAndBolts\GradientSpread;
  * color is recorded as an LVGLMask drawn via LV_COLOR_FORMAT_A8 image recoloring, while one painted with a gradient is
  * left out and reported under GlyphCapability::MASKS.
  *
+ * An image, or a part of one, is an LVGLImage over its pixels where they lie.
+ *
  * What LVGL lacks is left out and named: a clip, with everything drawn under it until the restore of its save; a
  * stroke with a dash offset, or with a miter join whose limit is not a whole number LVGL's setter takes; a fill,
  * stroke or outline glyph run painted with more gradient stops than LVGL holds; a mask-only glyph run painted with a
- * gradient.
+ * gradient; an image or a part too large for LVGL's image header.
  */
-class LVGLCompiler implements PictureReader, GlyphReader
+class LVGLCompiler implements PictureReader, GlyphReader, ImageReader
 {
-    /** @var list<LVGLItem|LVGLMask> */
+    /** @var list<LVGLItem|LVGLImage|LVGLMask> */
     protected array $items = [];
 
     /** @var array{float, float, float, float, float, float} the transform current in the picture */
@@ -54,12 +62,15 @@ class LVGLCompiler implements PictureReader, GlyphReader
     /** @var array<string, EngineCapability> */
     protected array $missed = [];
 
+    /** @var array<string, ImageException> why each image left out had no pixels, by its message */
+    protected array $refused = [];
+
     public static function compile(Picture $picture): LVGLPicture
     {
         $compiler = new static();
         $picture->replay($compiler);
 
-        return new LVGLPicture($compiler->items, $compiler->missed);
+        return new LVGLPicture($compiler->items, $compiler->missed, $compiler->refused);
     }
 
     public function fill(Outline $outline, Paint $paint, FillRule $rule): void
@@ -214,6 +225,43 @@ class LVGLCompiler implements PictureReader, GlyphReader
         }
 
         $this->items[] = new LVGLMask($run, $this->matrix, self::bytes($paint->components()));
+    }
+
+    /**
+     * LVGL reads a fill's image one way, so $sampling changes nothing. It reads pixels at 4-byte aligned addresses, and
+     * packs rows that are not packed in the image's own memory (lv_draw_sw_vector.c:310-321), so they are not handed to it.
+     */
+    public function image(Image $image, float $opacity, ?ImageSampling $sampling, ?array $part): void
+    {
+        if(! is_null($this->leftOutAt))
+        {
+            return;
+        }
+        [$width, $height] = is_null($part) ? $image->size() : [$part[2], $part[3]];
+        if($width > LVGLImage::WIDEST || $height > LVGLImage::TALLEST)
+        {
+            $this->missed[ImageCapability::SIZE->value] = ImageCapability::SIZE;
+
+            return;
+        }
+        $format = FormatSpec::bgra8Premultiplied();
+        try
+        {
+            $pixels = is_null($part) ? $image->pixels($format) : $image->part($part[0], $part[1], $part[2], $part[3], $format);
+        }
+        catch(ImageException $refused)
+        {
+            $this->refused[$refused->getMessage()] = $refused;
+
+            return;
+        }
+        if(is_null($pixels) || $pixels->address % 4 !== 0 || $pixels->stride !== $pixels->width * 4)
+        {
+            $this->missed[ImageCapability::IMAGES->value] = ImageCapability::IMAGES;
+
+            return;
+        }
+        $this->items[] = new LVGLImage($pixels, $this->matrix, (int) round($opacity * 255));
     }
 
     /**

@@ -258,6 +258,7 @@ class LVGLFrame implements Frame
             $walker->list($index);
             $list->read($walker);
         }
+        $this->engine->reportRefused($walker->refused());
 
         if($holds === FrameHolds::BACKDROP)
         {
@@ -636,7 +637,7 @@ class LVGLFrame implements Frame
     }
 
     /**
-     * Draws $nodes into $argb, whose pixel (0, 0) is the frame's ($x, $y). Fills and strokes go into one vector
+     * Draws $nodes into $argb, whose pixel (0, 0) is the frame's ($x, $y). Fills, strokes and images go into one vector
      * descriptor on a canvas layer over $argb; a group whose opacity is below 1 is drawn into a buffer of its own,
      * the size of its box, and composited at its opacity through $premultiplied, the same memory as what it holds.
      * With an $area (x0, y0, x1, y1 in the frame's pixels), only what meets it is drawn: LVGL's vector drawing does
@@ -660,7 +661,7 @@ class LVGLFrame implements Frame
                 $base = LVGLCompiler::multiply($offset, $node->base);
                 foreach($node->picture->items as $item)
                 {
-                    if($item instanceof LVGLItem)
+                    if(! $item instanceof LVGLMask)
                     {
                         $run ??= $this->open($argb);
                         $item->add($run[1], $base);

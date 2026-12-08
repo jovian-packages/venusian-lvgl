@@ -10,6 +10,7 @@ use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Graphics\SceneReader;
 use Surface\Contracts\Engines\GlyphCapability;
 use Surface\Contracts\Engines\EngineCapability;
+use Surface\Contracts\Images\ImageException;
 
 /**
  * One request's walk over the lists: a node for each group and each occurrence of a picture, each with the transform
@@ -27,6 +28,9 @@ class LVGLWalker implements SceneReader
 {
     /** @var array<string, EngineCapability> */
     protected array $missed = [];
+
+    /** @var list<ImageException> */
+    protected array $refused = [];
 
     /** How many groups deep the walk is inside a group that is left out; 0 while drawing. */
     protected int $leftOut = 0;
@@ -64,6 +68,12 @@ class LVGLWalker implements SceneReader
     public function missed(): array
     {
         return array_values($this->missed);
+    }
+
+    /** @return list<ImageException> why each image a picture compiled in this walk left out had no pixels */
+    public function refused(): array
+    {
+        return $this->refused;
     }
 
     public function enter(Group $group): void
@@ -115,6 +125,7 @@ class LVGLWalker implements SceneReader
         }
         $compiled = $this->kept[$picture] ??= LVGLCompiler::compile($picture);
         $this->missed += $compiled->missed;
+        array_push($this->refused, ...$compiled->takeRefused());
         $parent = $this->open[array_key_last($this->open)];
         foreach($compiled->items as $item)
         {

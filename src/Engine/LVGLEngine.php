@@ -10,6 +10,7 @@ use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\GlyphEngine;
+use Surface\Contracts\Engines\ImageEngine;
 use Surface\Contracts\NutsAndBolts\BitDepth;
 use Surface\Contracts\NutsAndBolts\BitOrder;
 use Surface\Contracts\Engines\FrameOutcome;
@@ -18,14 +19,16 @@ use Surface\Contracts\NutsAndBolts\PixelFormat;
 use Surface\Engines\RenderingEngineAdapter;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Images\ImageException;
 use Surface\Contracts\Engines\GlyphCapability;
+use Surface\Contracts\Engines\ImageCapability;
 
 /**
  * LVGL as an engine. A list's paths are drawn by lv_draw_vector() into a 32-bit buffer of the frame's own, declared
  * ARGB8888, the one layer LVGL's vector drawing is correct on; the same memory is then declared premultiplied by a
  * second header and composited into the frame's memory, in its own format, by LVGL's image blend.
  */
-class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine
+class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine, ImageEngine
 {
     /** @var WeakMap<Picture, LVGLPicture> each picture compiled, for as long as the picture lives */
     public readonly WeakMap $kept;
@@ -68,6 +71,18 @@ class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine
     {
         return match ($capability) {
             GlyphCapability::RUNS, GlyphCapability::MASKS => true,
+        };
+    }
+
+    /**
+     * LVGL fills a rectangle with an image's pixels under any transform, reading them one way. It keeps a row's bytes
+     * in 16 bits (lv_image_dsc.h:101), so an image is at most LVGLImage::WIDEST pixels wide.
+     */
+    public function supportsImages(ImageCapability $capability): bool
+    {
+        return match ($capability) {
+            ImageCapability::IMAGES, ImageCapability::TRANSFORMS => true,
+            ImageCapability::SIZE, ImageCapability::SAMPLING => false,
         };
     }
 
@@ -187,6 +202,19 @@ class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine
         return new FrameResponse($frame, FrameOutcome::DRAWN, $changed, $missed);
     }
 
+    /**
+     * Reports each image left out because its pixels could not be had.
+     *
+     * @param list<ImageException> $refused
+     */
+    public function reportRefused(array $refused): void
+    {
+        foreach($refused as $failure)
+        {
+            $this->report("The lvgl engine leaves out an image: {$failure->getMessage()}", $failure);
+        }
+    }
+
     /** @throws EngineException When LVGL made nothing. */
     public static function made(?object $made, string $call): object
     {
@@ -197,9 +225,10 @@ class LVGLEngine extends RenderingEngineAdapter implements GlyphEngine
     {
         if(! function_exists('lv_vector_path_append_segments') || ! function_exists('lv_obj_set_style_bg_color') || ! property_exists('lv_matrix_t', 'm')
             || ! property_exists('lv_draw_buf_t', 'data_size') || ! defined('LV_GRADIENT_MAX_STOPS') || ! defined('LV_INV_BUF_SIZE') || ! defined('LV_SCALE_NONE')
-            || ! function_exists('lv_malloc_zeroed') || ! function_exists('lv_free') || ! function_exists('lv_draw_i1_convert_to_vtiled'))
+            || ! function_exists('lv_malloc_zeroed') || ! function_exists('lv_free') || ! function_exists('lv_draw_i1_convert_to_vtiled')
+            || ! function_exists('lv_draw_vector_dsc_set_fill_image') || ! function_exists('lv_draw_buf_set_flag') || ! defined('LV_IMAGE_FLAGS_PREMULTIPLIED'))
         {
-            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS, LV_INV_BUF_SIZE, LV_SCALE_NONE, lv_malloc_zeroed(), lv_free() and lv_draw_i1_convert_to_vtiled(): install it using 'pie install php-io-extensions/lvgl'");
+            throw new EngineException("Missing ext-lvgl with lv_vector_path_append_segments(), lv_obj_set_style_bg_color(), lv_matrix_t::\$m, lv_draw_buf_t::\$data_size, LV_GRADIENT_MAX_STOPS, LV_INV_BUF_SIZE, LV_SCALE_NONE, lv_malloc_zeroed(), lv_free(), lv_draw_i1_convert_to_vtiled(), lv_draw_vector_dsc_set_fill_image(), lv_draw_buf_set_flag() and LV_IMAGE_FLAGS_PREMULTIPLIED: install it using 'pie install php-io-extensions/lvgl'");
         }
     }
 

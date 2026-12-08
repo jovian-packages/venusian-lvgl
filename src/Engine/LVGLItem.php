@@ -48,6 +48,8 @@ readonly class LVGLItem
         }
         else
         {
+            // a gradient or an image left as the fill is painted whatever the fill's opacity (lv_draw_sw_vector.c:336-361)
+            lv_draw_vector_dsc_set_fill_color($dsc, lv_color_make(0, 0, 0));
             lv_draw_vector_dsc_set_fill_opa($dsc, 0);
             lv_draw_vector_dsc_set_stroke_width($dsc, $this->width);
             lv_draw_vector_dsc_set_stroke_cap($dsc, $this->cap);

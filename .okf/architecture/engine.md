@@ -5,11 +5,11 @@ description: The lvgl engine as built - its pieces, what a frame holds, what eac
 resource: src/Engine/
 tags: [lvgl, engines]
 status: draft
-generated: { by: claude-sonnet/5.5, at: 2026-12-03T06:46:22Z }
+generated: { by: claude-opus/5.5, at: 2026-12-08T04:27:26Z }
 sources:
   - id: engine
     resource: src/Engine/
-    title: LVGLEngine, LVGLFrame, LVGLWalker, LVGLNode, LVGLCompiler, LVGLPicture, LVGLItem, LVGLPaint, LVGLBuffer, LVGLFormat, LVGLPages
+    title: LVGLEngine, LVGLFrame, LVGLWalker, LVGLNode, LVGLCompiler, LVGLPicture, LVGLItem, LVGLPaint, LVGLImage, LVGLBuffer, LVGLFormat, LVGLPages
   - id: design
     resource: ../design/driver.md
     title: The lvgl driver, the design with its evidence
@@ -19,13 +19,14 @@ sources:
 
 | Class | What it is |
 |---|---|
-| `LVGLEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine`; registered as `lvgl` on topside's `EngineManager`; checks ext-lvgl for what it calls when it is made and starts LVGL if it is not; states its formats, each with LVGL's color format and whether it is drawn into lent memory; makes a frame in the `PixelMemory` a surface lends, else, whether it lends nothing or only other forms, a frame of its own in the first of its `formats()` that `makes()` names, else the first of `makes()`; keeps none of the frames; keeps each compiled picture for as long as the picture lives[^engine] |
+| `LVGLEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine` and `ImageEngine`; registered as `lvgl` on topside's `EngineManager`; checks ext-lvgl for what it calls when it is made and starts LVGL if it is not; states its formats, each with LVGL's color format and whether it is drawn into lent memory; makes a frame in the `PixelMemory` a surface lends, else, whether it lends nothing or only other forms, a frame of its own in the first of its `formats()` that `makes()` names, else the first of `makes()`; keeps none of the frames; keeps each compiled picture for as long as the picture lives[^engine] |
 | `LVGLFrame` | one frame's memory, the display on it, its 32-bit source and the canvas that draws into the source; held weakly by the callables LVGL keeps, and released when dropped |
 | `LVGLWalker` | topside's `SceneReader`: one request's walk into nodes, and each picture's place in paint order |
 | `LVGLNode` | a group or a picture in a walk: the transform to the frame's pixels, a group's opacity, the box |
-| `LVGLCompiler` | topside's `PictureReader` and `GlyphReader`: one picture into `LVGLItem`s and `LVGLMask`s, each vector path made in one call from the outline's memory |
-| `LVGLPicture` | the items (`LVGLItem` and `LVGLMask`) and what the picture missed; frees its vector paths with it |
+| `LVGLCompiler` | topside's `PictureReader`, `GlyphReader` and `ImageReader`: one picture into `LVGLItem`s, `LVGLImage`s and `LVGLMask`s, each vector path made in one call from the outline's memory |
+| `LVGLPicture` | the items (`LVGLItem`, `LVGLImage` and `LVGLMask`) and what the picture missed; frees its vector paths with it |
 | `LVGLItem`, `LVGLPaint`, `LVGLMask` | a vector fill or stroke with its settings and paint, or a mask-only glyph run keeping its `LV_COLOR_FORMAT_A8` `lv_draw_buf_t` headers by frame scale and drawn via `lv_draw_image()` with `recolor` |
+| `LVGLImage` | an image: a header over its pixels, and a rectangle of its size that LVGL fills with them |
 | `LVGLBuffer` | an owner that destroys an LVGL draw buffer when its last reference goes; a frame's own memory is held through one |
 | `LVGLFormat` | one format the engine states: the spec, LVGL's color format, whether it is drawn into lent memory, and for vertical pages their bit order |
 | `LVGLPages` | a frame's vertical pages in memory from LVGL's allocator, freed when its last reference goes; makes each page from its 8-row band of the I1 frame with `lv_draw_i1_convert_to_vtiled()` |
@@ -47,6 +48,29 @@ The frame's memory (its own, or lent), a display in DIRECT mode on that memory w
 # Glyphs
 
 `LVGLEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `LVGLCompiler` implements `GlyphReader`. Outline runs (TrueType quadratics and CFF cubics) compile once to `LVGLItem` paths via `lv_vector_path_append_segments()` with full solid and gradient paint support (subject to `LV_GRADIENT_MAX_STOPS`). Mask-only runs (bitmap faces) painted with a solid color compile to `LVGLMask`, which requests `MaskDepth::ONE_BYTE` and initializes its `LV_COLOR_FORMAT_A8` `lv_draw_buf_t` header once per frame scale (`LVGLMask::buffer()`) and keeps both on the compiled picture for subsequent frames. Each frame draws the kept buffer in exact paint order inside `drawNodes()` by flushing any open vector descriptor and calling `lv_draw_image()` onto the premultiplied header (`$premultiplied`) with `recolor` and `opa`, snapping upright translations to whole device pixels and supporting orthogonal rotation/scale via `rotation`/`scale_x`/`scale_y` (using `LV_SCALE_NONE` bound by `ext-lvgl`). Because `ext-lvgl`'s `lv_draw_image_dsc_t` has no `bitmap_mask_src` and cannot represent skew or reflection, a mask-only run painted with a gradient (proposal 25) or transformed with skew/reflection is left out and reported under `GlyphCapability::MASKS`.
+
+# Images
+
+The compiler asks an image, or its part, for `FormatSpec::bgra8Premultiplied()` once, and makes an `LVGLImage`: an `ARGB8888` header over the pixels where they lie, flagged `LV_IMAGE_FLAGS_PREMULTIPLIED`, and a rectangle path of its size. The image is added to the open vector descriptor as any fill is, with `lv_draw_vector_dsc_set_fill_image()`, so it keeps its place in the paint order. The fill takes no color format but `ARGB8888` (`lv_draw_sw_vector.c` 304), and the flag keeps the decoder from multiplying the pixels again (`lv_image_decoder.c` 355-361). Rows that are not packed are packed in the image's own memory (`lv_draw_sw_vector.c` 310-321), so such pixels are not handed over. ThorVG copies the pixels for the draw (324).
+
+`lv_draw_image()` is not the route. It bounds a transformed image by the transform of its last pixel's first corner (`lv_draw_image.c` 336-361), so a scaled image is cut short, and it draws no mirror or shear. Probed:
+
+| Image | `lv_draw_image()` | `lv_draw_vector_dsc_set_fill_image()` |
+|---|---|---|
+| 10 × 10 at 2 | 19 pixels wide | 20 |
+| 2 × 2 at 20 | 21 | 40 |
+| 1 × 1 at 20 | 1 | 20 |
+
+A descriptor's fill stays what it was set to, and a gradient or an image is painted whatever the fill's opacity (`lv_draw_sw_vector.c` 336-361). So a stroke sets a solid fill before it sets the fill's opacity to 0.
+
+| `ImageCapability` | Case | Evidence |
+|---|---|---|
+| `IMAGES` | has the call | an image whose pixels come back null, in rows that are not packed, or at an address that is not 4-byte aligned is left out and named by this one; one whose pixels are refused with an `ImageException` is left out and reported through the adapter's `report()`, once when its picture is compiled, and nothing is missed |
+| `TRANSFORMS` | has the call | the fill takes the path's whole matrix (`lv_draw_sw_vector.c` 329-331) |
+| `SAMPLING` | lacks it | the fill has one way; the image is drawn that way whatever is asked, and nothing is missed |
+| `SIZE` | lacks it | an image header keeps a row's bytes, and its rows, in 16 bits (`lv_image_dsc.h` 101): at most 16,383 pixels wide and 65,535 tall. Such an image is left out; a part of it that fits is drawn |
+
+A 1920 × 1080 frame of the engine's own, drawn as `NOTHING`, best of seven, PHP 8.4 ZTS, macOS arm64: empty 1.01 ms; a 1920 × 1080 image at its size 2.32 ms; the same image at half its size 5.71 ms.
 
 # Measured
 

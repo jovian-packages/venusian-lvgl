@@ -93,3 +93,12 @@ it('holds all 16 stops of a gradient, as many as LVGL holds: past its end it sho
         ->and(rgba($frame, 10, 5))->toBe([255, 0, 0, 255])
         ->and(rgba($frame, 90, 5))->toBe([0, 0, 255, 255]);
 });
+
+it('strokes a path after a gradient fill without filling it', function (): void {
+    $frame = drawn(scene(fn (Painter $p) => $p
+        ->fill(box($p, 0, 0, 20, 20), new LinearGradient(0, 0, 20, 0, redToBlue()))
+        ->stroke(box($p, 40, 40, 80, 80), blue(), new Stroke(4.0))));
+
+    expect(rgba($frame, 60, 60))->toBe([0, 0, 0, 255])
+        ->and(nearer($frame, 40, 60))->toBe('blue');
+});
